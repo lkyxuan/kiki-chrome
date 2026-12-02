@@ -342,17 +342,22 @@ async function mouseClick(tabId, box) {
  * their own windows behind the user's, so when that pulled a Kiki window over the Chrome window the user was in,
  * hand the focus straight back. Only when it was this tab's window that took it (never undo the user's own switch).
  */
-async function keepFront(tabId, fn) {
-  const before = await chrome.windows.getLastFocused().catch(() => null);
-  try {
-    return await fn();
-  } finally {
-    if (before?.focused) {
-      const [now, tab] = await Promise.all([chrome.windows.getLastFocused().catch(() => null), chrome.tabs.get(tabId).catch(() => null)]);
-      if (now?.focused && now.id !== before.id && now.id === tab?.windowId) await chrome.windows.update(before.id, { focused: true }).catch(() => {});
+function keepFront(tabId, fn) {
+  // one press at a time across all tasks (a press lasts ~0.1 s): with two overlapping, the second would take
+  // the first one's Kiki window as "where the user was" and hand focus back to that instead of the user's window
+  return pressQueue(async () => {
+    const before = await chrome.windows.getLastFocused().catch(() => null);
+    try {
+      return await fn();
+    } finally {
+      if (before?.focused) {
+        const [now, tab] = await Promise.all([chrome.windows.getLastFocused().catch(() => null), chrome.tabs.get(tabId).catch(() => null)]);
+        if (now?.focused && now.id !== before.id && now.id === tab?.windowId) await chrome.windows.update(before.id, { focused: true }).catch(() => {});
+      }
     }
-  }
+  });
 }
+const pressQueue = queue();
 
 /** Type key by key with human pauses (see typingPlan); non-ASCII is committed in small runs like an IME. */
 async function typeText(tabId, text) {
