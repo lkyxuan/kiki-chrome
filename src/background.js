@@ -184,8 +184,10 @@ async function groupsNow() {
   return new Set(alive);
 }
 
-// Tabs a Kiki tab popped up: tabId -> where it came from (openerPath). Kept for this browser session only
-// (tab ids change after a restart). Popup windows can't hold a tab group, so this list is what makes them ours.
+// Kiki tabs by id: tabId -> where it came from (openerPath; [] for a tab open made). Kept for this browser session
+// only (tab ids change after a restart). Popup windows can't hold a tab group, so this list is what makes them ours,
+// and a popup whose opener closed itself straight away is still recognised (the opener's entry outlives its tab
+// until the events before its removal are handled).
 async function spawned() {
   return (await chrome.storage.session.get("spawned")).spawned || {};
 }
@@ -353,11 +355,29 @@ function keepFront(tabId, fn) {
       if (before?.focused) {
         const [now, tab] = await Promise.all([chrome.windows.getLastFocused().catch(() => null), chrome.tabs.get(tabId).catch(() => null)]);
         if (now?.focused && now.id !== before.id && now.id === tab?.windowId) await chrome.windows.update(before.id, { focused: true }).catch(() => {});
+        // the press may also pop up a window (a login popup) that takes the focus a moment later: see onFocusChanged
+        lastPress = { at: Date.now(), userWindow: before.id };
       }
     }
   });
 }
 const pressQueue = queue();
+let lastPress = { at: 0, userWindow: undefined };
+const POPUP_FOCUS_MS = 3_000;
+
+// Right after a Kiki click, a window holding a Kiki tab (a popup that click opened) took the focus: give it back to
+// where the user was. Not after that, and not for windows without Kiki tabs, so the user's own switches stand.
+// Queued behind spawn records, so a popup's onCreated is in the list before we look.
+chrome.windows.onFocusChanged.addListener((windowId) => {
+  const { at, userWindow } = lastPress;
+  if (windowId === chrome.windows.WINDOW_ID_NONE || windowId === userWindow || Date.now() - at > POPUP_FOCUS_MS) return;
+  spawnQueue(async () => {
+    const [tabs, groups, known] = await Promise.all([chrome.tabs.query({ windowId }), ourGroups(), spawned()]);
+    if (!tabs.some((t) => isOurs(t, groups, known))) return;
+    if ((await chrome.windows.getLastFocused().catch(() => null))?.id !== windowId) return;
+    await chrome.windows.update(userWindow, { focused: true });
+  }).catch(() => {});
+});
 
 /** Type key by key with human pauses (see typingPlan); non-ASCII is committed in small runs like an IME. */
 async function typeText(tabId, text) {
@@ -385,7 +405,7 @@ async function run(action, p) {
       const tabs = (await chrome.tabs.query({})).filter((t) => groups.has(t.groupId) || String(t.id) in known);
       // openerTabId / openerPath: which tab popped this one up, nearest first (none for tabs open made)
       const row = (t) => {
-        const path = known[t.id] || openerPath(t.openerTabId);
+        const path = known[t.id]?.length ? known[t.id] : openerPath(t.openerTabId);
         return { tabId: t.id, url: t.url, title: t.title, active: t.active, ...(path.length ? { openerTabId: path[0], openerPath: path } : {}) };
       };
       return { tabs: tabs.map(row), openers: true };
@@ -395,6 +415,11 @@ async function run(action, p) {
       // or from the user, and each page is the shown tab of its window, so Chrome keeps painting it for screenshots.
       const win = await chrome.windows.create({ url: p.url, focused: false });
       const tab = win.tabs[0];
+      await spawnQueue(async () => {
+        const all = await spawned();
+        all[tab.id] = [];
+        await chrome.storage.session.set({ spawned: all });
+      });
       await addToGroup(tab.id);
       await waitLoaded(tab.id);
       const t = await chrome.tabs.get(tab.id);
