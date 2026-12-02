@@ -13,6 +13,7 @@ const PAGE = `<!doctype html><title>Test page</title>
 <div contenteditable=true aria-label="正文"></div>
 <input type=file id=f style="display:none" onchange="document.getElementById('out2').textContent='file:'+this.files[0].name">
 <p id=out></p><p id=out2></p>
+<a href="/?child" target=_blank>新页面</a><button onclick="window.open('/?popup','login','width=420,height=420')">登录弹窗</button>
 <script>window.seen={keys:0,moves:0,trusted:true};
 addEventListener("keydown",e=>{seen.keys++;seen.trusted&&=e.isTrusted},true);
 addEventListener("mousemove",e=>{seen.moves++;seen.trusted&&=e.isTrusted},true);
@@ -33,7 +34,7 @@ addEventListener("click",e=>{seen.trusted&&=e.isTrusted},true);</script>`;
   const call = (action, params = {}) => new Promise((res) => { const id = nextId++; pending.set(id, res); sock.send(JSON.stringify({ type: "call", id, action, params })); });
 
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kc-"));
-  const ctx = await chromium.launchPersistentContext(dir, { headless: true, channel: "chromium", args: [`--disable-extensions-except=${EXT}`, `--load-extension=${EXT}`, `--lang=zh-CN`] });
+  const ctx = await chromium.launchPersistentContext(dir, { headless: !process.env.HEADFUL, channel: "chromium", args: [`--disable-extensions-except=${EXT}`, `--load-extension=${EXT}`, `--lang=zh-CN`] });
   let [sw] = ctx.serviceWorkers(); if (!sw) sw = await ctx.waitForEvent("serviceworker");
   await sw.evaluate(() => chrome.storage.local.set({ name: "浏览器1", token: "abc", server: "ws://127.0.0.1:8712/ext" }));
   await Promise.race([connected, new Promise((_, j) => setTimeout(() => j(new Error("no connect")), 10000))]);
@@ -41,8 +42,17 @@ addEventListener("click",e=>{seen.trusted&&=e.isTrusted},true);</script>`;
   const status = await sw.evaluate(() => chrome.storage.session.get("status"));
   console.log("status:", JSON.stringify(status));
 
+  // the user's own window and tab: open and screenshot must leave them in front
+  const mine = await ctx.newPage(); await mine.goto("http://127.0.0.1:8711/?mine"); await mine.bringToFront();
+  const front = () => sw.evaluate(async () => { const w = await chrome.windows.getLastFocused({ populate: true }); return { win: w.id, tab: w.tabs.find((t) => t.active).url }; });
+  const front0 = await front();
   const opened = await call("open", { url: "http://127.0.0.1:8711/" }); console.log("open:", JSON.stringify(opened));
   const tabId = opened.result.tabId;
+  const opened2 = await call("open", { url: "http://127.0.0.1:8711/?second" });
+  const wins = await sw.evaluate(async (ids) => Promise.all(ids.map(async (id) => (await chrome.tabs.get(id)).windowId)), [tabId, opened2.result.tabId]);
+  const ownWindows = wins[0] !== wins[1] && !wins.includes(front0.win);
+  console.log("each open in its own window:", ownWindows ? "OK" : "FAIL", JSON.stringify({ wins, user: front0.win }));
+  if (!ownWindows) process.exitCode = 1;
   const snap = await call("snapshot", { tabId }); console.log("snapshot:", JSON.stringify(snap.result.elements));
   const box = snap.result.elements.find((e) => e.name === "写点什么").ref;
   const btn = snap.result.elements.find((e) => e.name === "发布").ref;
@@ -63,7 +73,37 @@ addEventListener("click",e=>{seen.trusted&&=e.isTrusted},true);</script>`;
   console.log("human input:", JSON.stringify(h), humanOk ? "OK" : "FAIL");
   if (!humanOk) process.exitCode = 1;
   const shot = await call("screenshot", { tabId }); console.log("screenshot bytes:", shot.ok && shot.result.data.length);
-  console.log("tabs:", JSON.stringify(await call("tabs")));
+  const shot2 = await call("screenshot", { tabId: opened2.result.tabId });
+  const front1 = await front();
+  // headless Chromium has no real window focus: this check needs HEADFUL=1 (on Linux: xvfb-run -a)
+  const stayed = shot.ok && shot2.ok && (!process.env.HEADFUL || JSON.stringify(front1) === JSON.stringify(front0));
+  console.log("user's window stays in front:", stayed ? (process.env.HEADFUL ? "OK" : "OK (screenshots; focus checked only with HEADFUL=1)") : "FAIL", JSON.stringify({ before: front0, after: front1 }));
+  if (!stayed) process.exitCode = 1;
+  // a Kiki page pops up a new tab and a login popup: both are Kiki's, and tabs says which tab opened them
+  const els = (await call("snapshot", { tabId })).result.elements;
+  await call("click", { tabId, ref: els.find((e) => e.name === "新页面").ref });
+  await call("click", { tabId, ref: els.find((e) => e.name === "登录弹窗").ref });
+  await new Promise((r) => setTimeout(r, 1500));
+  const front2 = await front();
+  const popFront = !process.env.HEADFUL || JSON.stringify(front2) === JSON.stringify(front0);
+  console.log("popups opened by a click stay behind:", popFront ? "OK" : "FAIL", JSON.stringify(front2));
+  if (!popFront) process.exitCode = 1;
+  const listed = (await call("tabs")).result;
+  console.log("tabs:", JSON.stringify(listed));
+  const child = listed.tabs.find((t) => t.url.endsWith("?child"));
+  const popup = listed.tabs.find((t) => t.url.endsWith("?popup"));
+  const openersOk = listed.openers === true && child?.openerTabId === tabId && popup?.openerTabId === tabId && JSON.stringify(popup?.openerPath) === JSON.stringify([tabId]) && !listed.tabs.some((t) => t.url.endsWith("?mine"));
+  console.log("popups reported with their opener:", openersOk ? "OK" : "FAIL");
+  if (!openersOk) process.exitCode = 1;
+  // two tasks opening at the same moment: both tabs stay Kiki's (each gets its own window and group)
+  const both = await Promise.all([call("open", { url: "http://127.0.0.1:8711/?t1" }), call("open", { url: "http://127.0.0.1:8711/?t2" })]);
+  const listed2 = (await call("tabs")).result.tabs.map((t) => t.tabId);
+  const bothOk = both.every((r) => r.ok && listed2.includes(r.result.tabId));
+  console.log("opens at the same time both kept:", bothOk ? "OK" : "FAIL", JSON.stringify({ opened: both.map((r) => r.result?.tabId), listed: listed2 }));
+  if (!bothOk) process.exitCode = 1;
+  const popSnap = popup && (await call("snapshot", { tabId: popup.tabId }));
+  console.log("popup is usable:", popSnap?.ok ? "OK" : "FAIL", popSnap?.ok ? "" : JSON.stringify(popSnap));
+  if (!popSnap?.ok) process.exitCode = 1;
   // a tab we did not open must be refused
   const other = await ctx.newPage(); await other.goto("http://127.0.0.1:8711/");
   const otherId = await sw.evaluate(async () => (await chrome.tabs.query({ url: "http://127.0.0.1:8711/*" })).find((t) => t.groupId === -1).id);
@@ -107,7 +147,7 @@ addEventListener("click",e=>{seen.trusted&&=e.isTrusted},true);</script>`;
   }));
   const until = async (f, ms = 8000) => { const t = Date.now(); while (!(await f())) { if (Date.now() - t > ms) return false; await new Promise((r) => setTimeout(r, 100)); } return true; };
   const dir2 = fs.mkdtempSync(path.join(os.tmpdir(), "kc-"));
-  const ctx2 = await chromium.launchPersistentContext(dir2, { headless: true, channel: "chromium", args: [`--disable-extensions-except=${EXT}`, `--load-extension=${EXT}`, `--lang=zh-CN`] });
+  const ctx2 = await chromium.launchPersistentContext(dir2, { headless: !process.env.HEADFUL, channel: "chromium", args: [`--disable-extensions-except=${EXT}`, `--load-extension=${EXT}`, `--lang=zh-CN`] });
   let [sw2] = ctx2.serviceWorkers(); if (!sw2) sw2 = await ctx2.waitForEvent("serviceworker");
   await sw2.evaluate(() => chrome.storage.local.set({ server: "ws://127.0.0.1:8713/ext" }));
   const asked = await until(() => hellos.length >= 1);

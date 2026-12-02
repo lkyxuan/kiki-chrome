@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { ACTIONS, backoff, hello, keyEvent, looksLikePublish, newInstallId, parseCall, validName } from "../src/protocol.js";
+import { ACTIONS, MAX_OPENER_DEPTH, backoff, openerPath, hello, keyEvent, looksLikePublish, newInstallId, parseCall, validName } from "../src/protocol.js";
 
 test("browser names: letters in any script, digits, - and _", () => {
   assert.ok(validName("推特-品牌号"));
@@ -130,4 +130,13 @@ test("click and describe take a ref or a screenshot spot; upload blobs are check
   assert.throws(() => parseCall({ type: "call", id: 1, action: "click", params: { tabId: 3, x: 5 } }), /needs ref, or x and y/);
   assert.throws(() => parseCall({ type: "call", id: 1, action: "click", params: { tabId: 3, x: -1, y: 5 } }), /on the screenshot/);
   assert.throws(() => parseCall({ type: "call", id: 1, action: "upload", params: { tabId: 3, ref: 1, files: ["/a"], blobs: [{ name: "a" }] } }), /blobs/);
+});
+
+test("openerPath: nearest opener first, kept when a middle page is gone", () => {
+  assert.deepEqual(openerPath(undefined), []);
+  assert.deepEqual(openerPath(5), [5]);
+  // 7 was popped up by 5, which came from 3: a page 7 opens remembers all of them even after 7 closes itself
+  assert.deepEqual(openerPath(7, { 7: [5, 3] }), [7, 5, 3]);
+  const deep = Object.fromEntries([...Array(30).keys()].map((i) => [i + 1, [...Array(i + 1).keys()].reverse()]));
+  assert.equal(openerPath(30, deep).length, MAX_OPENER_DEPTH);
 });

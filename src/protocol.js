@@ -5,8 +5,24 @@ export const DEFAULT_SERVER = "ws://127.0.0.1:4567/ext";
 export const HEARTBEAT_MS = 20_000; // Chrome 116+: WebSocket traffic keeps the service worker alive
 export const DEBUGGER_IDLE_MS = 30_000; // detach (and drop the "is debugging" bar) after this long without actions
 export const GROUP_TITLE = "Kiki";
+export const SHOT_WAIT_MS = 5_000; // a screenshot of a tab Chrome isn't painting (hidden, minimized) gives up after this and shows the tab first
+export const MAX_OPENER_DEPTH = 10;
 
-/** Actions Kiki may call. Every action except `tabs` and `open` works on one tab Kiki opened. */
+/**
+ * Where a tab came from, nearest first: the tab that opened it, the tab that opened that one, and so on.
+ * `known` maps tabs Kiki already tracks to their own path, so the chain survives a middle page closing itself
+ * (a login popup that opens the next page and closes). Kiki only hands a new tab to the task whose tab is on this path.
+ */
+export function openerPath(openerTabId, known = {}) {
+  if (!Number.isInteger(openerTabId)) return [];
+  return [openerTabId, ...(known[openerTabId] || [])].slice(0, MAX_OPENER_DEPTH);
+}
+
+/**
+ * Actions Kiki may call. Every action except `tabs` and `open` works on one tab Kiki opened, or one a Kiki tab
+ * popped up (target=_blank, window.open, a login popup). `tabs` reports each tab's `openerTabId` and `openerPath`
+ * and `openers: true`, so Kiki can give a popup to the task whose page opened it and to nobody else.
+ */
 export const ACTIONS = {
   tabs: { tab: false },
   open: { tab: false, need: ["url"] },

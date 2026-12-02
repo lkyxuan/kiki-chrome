@@ -1,6 +1,6 @@
 // Service worker: keeps one WebSocket to Kiki on this Mac and runs the actions Kiki sends,
-// only inside tabs this extension opened (the "Kiki" tab group).
-import { ACTIONS, DEBUGGER_IDLE_MS, DEFAULT_SERVER, GROUP_TITLE, HEARTBEAT_MS, backoff, charKeyEvent, clickPoint, fail, hello, keyEvent, mousePath, ok, newInstallId, parseCall, typingPlan, validName } from "./protocol.js";
+// only inside tabs this extension opened (the "Kiki" tab groups) and the tabs those popped up.
+import { ACTIONS, DEBUGGER_IDLE_MS, DEFAULT_SERVER, GROUP_TITLE, HEARTBEAT_MS, SHOT_WAIT_MS, backoff, charKeyEvent, clickPoint, fail, hello, keyEvent, mousePath, ok, newInstallId, openerPath, parseCall, typingPlan, validName } from "./protocol.js";
 import { deepQuery, findText, locate, markRef, pointInfo, putFiles, snapshotPage, unmarkRef } from "./page.js";
 
 const VERSION = chrome.runtime.getManifest().version;
@@ -147,42 +147,111 @@ async function onMessage(sock, data) {
   }
 }
 
-// ---------- tab group: we only touch tabs we opened ----------
+// ---------- tab groups: we only touch tabs we opened, and what they popped up ----------
 
-async function groupId() {
-  const { group } = await chrome.storage.local.get("group");
-  if (group !== undefined) {
-    try {
-      await chrome.tabGroups.get(group);
-      return group;
-    } catch {
-      /* closed, or Chrome restarted and restored the group under a new id */
-    }
+/** Runs the jobs given to it one after another, in the order they were given. */
+function queue() {
+  let chain = Promise.resolve();
+  return (job) => {
+    const run = chain.then(job);
+    chain = run.catch(() => {});
+    return run;
+  };
+}
+// Two tasks opening at once must not both read the group list, each add their own group and overwrite the other's;
+// a popup that opens the next popup at once must see its parent recorded first. So these go one at a time.
+const groupQueue = queue();
+const spawnQueue = queue();
+const poppedAt = new Map(); // windowId -> when a Kiki tab last popped a tab up into it (see onFocusChanged)
+
+// Every page Kiki opens gets its own window (see open), and tab groups live inside one window,
+// so there is one "Kiki" group per window. We keep their ids; after a browser restart Chrome restores
+// them under new ids, and we adopt them by title.
+const ourGroups = () => groupQueue(groupsNow);
+
+/** Only from inside groupQueue. */
+async function groupsNow() {
+  const { groups = [], group } = await chrome.storage.local.get(["groups", "group"]);
+  const ids = [...new Set([...groups, ...(group !== undefined ? [group] : [])])];
+  const alive = [];
+  for (const id of ids) if (await chrome.tabGroups.get(id).then(() => true, () => false)) alive.push(id);
+  if (alive.length < ids.length || !ids.length) {
+    for (const g of await chrome.tabGroups.query({ title: GROUP_TITLE })) if (!alive.includes(g.id)) alive.push(g.id);
   }
-  // after a browser restart Chrome restores our group with a new id: adopt it by title
-  const [found] = await chrome.tabGroups.query({ title: GROUP_TITLE });
-  if (found) {
-    await chrome.storage.local.set({ group: found.id });
-    return found.id;
+  if (alive.length !== groups.length || group !== undefined || alive.some((id, i) => id !== groups[i])) {
+    await chrome.storage.local.set({ groups: alive });
+    if (group !== undefined) await chrome.storage.local.remove("group"); // single-group layout from 0.1.8 and before
   }
-  return undefined;
+  return new Set(alive);
+}
+
+// Kiki tabs by id: tabId -> where it came from (openerPath; [] for a tab open made). Kept for this browser session
+// only (tab ids change after a restart). Popup windows can't hold a tab group, so this list is what makes them ours,
+// and a popup whose opener closed itself straight away is still recognised (the opener's entry outlives its tab
+// until the events before its removal are handled).
+async function spawned() {
+  return (await chrome.storage.session.get("spawned")).spawned || {};
+}
+
+function isOurs(tab, groups, known) {
+  return !!tab && (groups.has(tab.groupId) || String(tab.id) in known);
 }
 
 async function ownTab(tabId) {
   const tab = await chrome.tabs.get(tabId).catch(() => null);
-  const g = await groupId();
-  if (!tab || g === undefined || tab.groupId !== g) throw new Error(`tab ${tabId} is not a Kiki tab; open one with open`);
+  if (!isOurs(tab, await ourGroups(), await spawned())) throw new Error(`tab ${tabId} is not a Kiki tab; open one with open`);
   return tab;
 }
 
-async function addToGroup(tabId) {
-  const g = await groupId();
-  if (g !== undefined) return chrome.tabs.group({ groupId: g, tabIds: [tabId] });
-  const id = await chrome.tabs.group({ tabIds: [tabId] });
-  await chrome.tabGroups.update(id, { title: GROUP_TITLE, color: "orange" });
-  await chrome.storage.local.set({ group: id });
-  return id;
+/** Put a tab into the Kiki group of its own window (creating that group the first time). */
+function addToGroup(tabId) {
+  return groupQueue(async () => {
+    const tab = await chrome.tabs.get(tabId);
+    const groups = await groupsNow();
+    for (const id of groups) {
+      const g = await chrome.tabGroups.get(id).catch(() => null);
+      if (g?.windowId === tab.windowId) return chrome.tabs.group({ groupId: id, tabIds: [tabId] });
+    }
+    const id = await chrome.tabs.group({ tabIds: [tabId], createProperties: { windowId: tab.windowId } }); // default is the focused window: would pull the tab over
+    await chrome.tabGroups.update(id, { title: GROUP_TITLE, color: "orange" });
+    await chrome.storage.local.set({ groups: [...groups, id] });
+    return id;
+  });
 }
+
+// A Kiki tab popped up a new one (a link with target=_blank, window.open, a login popup): it is a Kiki tab too,
+// and `tabs` tells Kiki which tab it came from. Tabs the user opens themselves have no Kiki opener and stay theirs.
+// Queued as the events arrive, so a parent is always recorded before the child it opened is checked.
+chrome.tabs.onCreated.addListener((tab) => {
+  if (!Number.isInteger(tab.openerTabId)) return;
+  spawnQueue(async () => {
+    const all = await spawned();
+    if (!(String(tab.openerTabId) in all)) {
+      const opener = await chrome.tabs.get(tab.openerTabId).catch(() => null);
+      if (!isOurs(opener, await ourGroups(), all)) return false;
+    }
+    all[tab.id] = openerPath(tab.openerTabId, all);
+    await chrome.storage.session.set({ spawned: all });
+    poppedAt.set(tab.windowId, Date.now());
+    return true;
+  })
+    .then(async (ours) => {
+      // in a normal window it joins that window's Kiki group so the user can see it is Kiki's (popup windows have no groups)
+      const win = ours && (await chrome.windows.get(tab.windowId).catch(() => null));
+      if (win?.type === "normal") await addToGroup(tab.id);
+    })
+    .catch(() => {});
+});
+
+chrome.tabs.onRemoved.addListener((tabId) => {
+  // the tabs it opened keep their whole path, so dropping this one loses nothing
+  spawnQueue(async () => {
+    const all = await spawned();
+    if (!(String(tabId) in all)) return;
+    delete all[tabId];
+    await chrome.storage.session.set({ spawned: all });
+  }).catch(() => {});
+});
 
 function waitLoaded(tabId, ms = 30_000) {
   return new Promise((resolve) => {
@@ -206,6 +275,8 @@ async function cdp(tabId, method, params = {}) {
   if (!attached.has(tabId)) {
     await chrome.debugger.attach({ tabId }, "1.3");
     attached.set(tabId, null);
+    // Kiki's windows sit behind the user's: let the page behave as if it had focus (focus events, :focus, hasFocus)
+    await chrome.debugger.sendCommand({ tabId }, "Emulation.setFocusEmulationEnabled", { enabled: true }).catch(() => {});
   }
   clearTimeout(attached.get(tabId));
   attached.set(tabId, setTimeout(() => detach(tabId), DEBUGGER_IDLE_MS));
@@ -263,10 +334,51 @@ async function mouseClick(tabId, box) {
   const { x, y } = clickPoint(box);
   await moveMouse(tabId, { x, y }, box);
   await sleep(between(40, 120));
-  await cdp(tabId, "Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", buttons: 1, clickCount: 1 });
-  await sleep(between(50, 130));
-  await cdp(tabId, "Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", buttons: 0, clickCount: 1 });
+  await keepFront(tabId, async () => {
+    await cdp(tabId, "Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", buttons: 1, clickCount: 1 });
+    await sleep(between(50, 130));
+    await cdp(tabId, "Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", buttons: 0, clickCount: 1 });
+  });
 }
+
+/**
+ * A pressed mouse button makes Chrome focus the window it lands in, even through the debugger. Kiki's pages sit in
+ * their own windows behind the user's, so when that pulled a Kiki window over the Chrome window the user was in,
+ * hand the focus straight back. Only when it was this tab's window that took it (never undo the user's own switch).
+ */
+function keepFront(tabId, fn) {
+  // one press at a time across all tasks (a press lasts ~0.1 s): with two overlapping, the second would take
+  // the first one's Kiki window as "where the user was" and hand focus back to that instead of the user's window
+  return pressQueue(async () => {
+    const before = await chrome.windows.getLastFocused().catch(() => null);
+    try {
+      return await fn();
+    } finally {
+      if (before?.focused) {
+        const [now, tab] = await Promise.all([chrome.windows.getLastFocused().catch(() => null), chrome.tabs.get(tabId).catch(() => null)]);
+        if (now?.focused && now.id !== before.id && now.id === tab?.windowId) await chrome.windows.update(before.id, { focused: true }).catch(() => {});
+        // the press may also pop up a window (a login popup) that takes the focus a moment later: see onFocusChanged
+        lastPress = { at: Date.now(), userWindow: before.id };
+      }
+    }
+  });
+}
+const pressQueue = queue();
+let lastPress = { at: 0, userWindow: undefined };
+const POPUP_FOCUS_MS = 3_000;
+
+// Right after a Kiki click, a window a Kiki tab popped up since that click (a login popup) took the focus: give it
+// back to where the user was. Only those windows and only for a moment, so the user's own switches stand, even to
+// a Kiki window. Queued behind spawn records, so the popup's onCreated is counted before we look.
+chrome.windows.onFocusChanged.addListener((windowId) => {
+  const { at, userWindow } = lastPress;
+  if (windowId === chrome.windows.WINDOW_ID_NONE || windowId === userWindow || Date.now() - at > POPUP_FOCUS_MS) return;
+  spawnQueue(async () => {
+    if (!((poppedAt.get(windowId) ?? 0) >= at)) return;
+    if ((await chrome.windows.getLastFocused().catch(() => null))?.id !== windowId) return;
+    await chrome.windows.update(userWindow, { focused: true });
+  }).catch(() => {});
+});
 
 /** Type key by key with human pauses (see typingPlan); non-ASCII is committed in small runs like an IME. */
 async function typeText(tabId, text) {
@@ -289,14 +401,31 @@ async function run(action, p) {
   if (ACTIONS[action].tab) await ownTab(p.tabId);
   switch (action) {
     case "tabs": {
-      const g = await groupId();
-      if (g === undefined) return { tabs: [] };
-      const tabs = await chrome.tabs.query({ groupId: g });
-      return { tabs: tabs.map((t) => ({ tabId: t.id, url: t.url, title: t.title, active: t.active })) };
+      const groups = await ourGroups();
+      const known = await spawned();
+      const tabs = (await chrome.tabs.query({})).filter((t) => groups.has(t.groupId) || String(t.id) in known);
+      // openerTabId / openerPath: which tab popped this one up, nearest first (none for tabs open made)
+      const row = (t) => {
+        const path = known[t.id]?.length ? known[t.id] : openerPath(t.openerTabId);
+        return { tabId: t.id, url: t.url, title: t.title, active: t.active, ...(path.length ? { openerTabId: path[0], openerPath: path } : {}) };
+      };
+      return { tabs: tabs.map(row), openers: true };
     }
     case "open": {
-      const tab = await chrome.tabs.create({ url: p.url, active: true });
+      // Its own window, behind the user's: tasks running side by side don't take the foreground from each other
+      // or from the user, and each page is the shown tab of its window, so Chrome keeps painting it for screenshots.
+      // Starts blank and is recorded and grouped before the page loads, so a popup the page opens straight away
+      // already finds its opener on our list.
+      const win = await chrome.windows.create({ url: "about:blank", focused: false });
+      const tab = win.tabs[0];
+      await spawnQueue(async () => {
+        const all = await spawned();
+        all[tab.id] = [];
+        await chrome.storage.session.set({ spawned: all });
+      });
       await addToGroup(tab.id);
+      await chrome.tabs.update(tab.id, { url: p.url });
+      await sleep(300);
       await waitLoaded(tab.id);
       const t = await chrome.tabs.get(tab.id);
       return { tabId: t.id, url: t.url, title: t.title };
@@ -393,13 +522,20 @@ async function run(action, p) {
       return { uploaded: p.files.length };
     }
     case "screenshot": {
-      const tab = await chrome.tabs.get(p.tabId);
-      if (!tab.active) await chrome.tabs.update(p.tabId, { active: true });
       // in CSS pixels (not the screen's 2x), so a spot on this picture is the x/y click and describe take
       const { cssVisualViewport: v } = await cdp(p.tabId, "Page.getLayoutMetrics");
       const dpr = (await inPage(p.tabId, () => window.devicePixelRatio)) || 1;
       const width = Math.round(v.clientWidth), height = Math.round(v.clientHeight);
-      const { data } = await cdp(p.tabId, "Page.captureScreenshot", { format: "jpeg", quality: 70, clip: { x: v.pageX, y: v.pageY, width, height, scale: 1 / dpr } });
+      const shoot = () => cdp(p.tabId, "Page.captureScreenshot", { format: "jpeg", quality: 70, clip: { x: v.pageX, y: v.pageY, width, height, scale: 1 / dpr } });
+      // taken where it is, without bringing it forward; only a tab Chrome isn't painting (a popup's opener left
+      // behind it, a minimized window) gets shown in its own window first, never by focusing that window
+      let data = await Promise.race([shoot().then((r) => r.data), sleep(SHOT_WAIT_MS).then(() => undefined)]);
+      if (data === undefined) {
+        await chrome.tabs.update(p.tabId, { active: true });
+        const win = await chrome.windows.get((await chrome.tabs.get(p.tabId)).windowId);
+        if (win.state === "minimized") await chrome.windows.update(win.id, { state: "normal", focused: false });
+        ({ data } = await shoot());
+      }
       return { mime: "image/jpeg", data, width, height };
     }
     case "eval": {
