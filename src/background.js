@@ -162,6 +162,7 @@ function queue() {
 // a popup that opens the next popup at once must see its parent recorded first. So these go one at a time.
 const groupQueue = queue();
 const spawnQueue = queue();
+const poppedAt = new Map(); // windowId -> when a Kiki tab last popped a tab up into it (see onFocusChanged)
 
 // Every page Kiki opens gets its own window (see open), and tab groups live inside one window,
 // so there is one "Kiki" group per window. We keep their ids; after a browser restart Chrome restores
@@ -231,6 +232,7 @@ chrome.tabs.onCreated.addListener((tab) => {
     }
     all[tab.id] = openerPath(tab.openerTabId, all);
     await chrome.storage.session.set({ spawned: all });
+    poppedAt.set(tab.windowId, Date.now());
     return true;
   })
     .then(async (ours) => {
@@ -365,15 +367,14 @@ const pressQueue = queue();
 let lastPress = { at: 0, userWindow: undefined };
 const POPUP_FOCUS_MS = 3_000;
 
-// Right after a Kiki click, a window holding a Kiki tab (a popup that click opened) took the focus: give it back to
-// where the user was. Not after that, and not for windows without Kiki tabs, so the user's own switches stand.
-// Queued behind spawn records, so a popup's onCreated is in the list before we look.
+// Right after a Kiki click, a window a Kiki tab popped up since that click (a login popup) took the focus: give it
+// back to where the user was. Only those windows and only for a moment, so the user's own switches stand, even to
+// a Kiki window. Queued behind spawn records, so the popup's onCreated is counted before we look.
 chrome.windows.onFocusChanged.addListener((windowId) => {
   const { at, userWindow } = lastPress;
   if (windowId === chrome.windows.WINDOW_ID_NONE || windowId === userWindow || Date.now() - at > POPUP_FOCUS_MS) return;
   spawnQueue(async () => {
-    const [tabs, groups, known] = await Promise.all([chrome.tabs.query({ windowId }), ourGroups(), spawned()]);
-    if (!tabs.some((t) => isOurs(t, groups, known))) return;
+    if (!((poppedAt.get(windowId) ?? 0) >= at)) return;
     if ((await chrome.windows.getLastFocused().catch(() => null))?.id !== windowId) return;
     await chrome.windows.update(userWindow, { focused: true });
   }).catch(() => {});
