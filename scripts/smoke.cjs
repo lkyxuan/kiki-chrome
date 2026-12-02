@@ -91,6 +91,12 @@ addEventListener("click",e=>{seen.trusted&&=e.isTrusted},true);</script>`;
   const openersOk = listed.openers === true && child?.openerTabId === tabId && popup?.openerTabId === tabId && JSON.stringify(popup?.openerPath) === JSON.stringify([tabId]) && !listed.tabs.some((t) => t.url.endsWith("?mine"));
   console.log("popups reported with their opener:", openersOk ? "OK" : "FAIL");
   if (!openersOk) process.exitCode = 1;
+  // two tasks opening at the same moment: both tabs stay Kiki's (each gets its own window and group)
+  const both = await Promise.all([call("open", { url: "http://127.0.0.1:8711/?t1" }), call("open", { url: "http://127.0.0.1:8711/?t2" })]);
+  const listed2 = (await call("tabs")).result.tabs.map((t) => t.tabId);
+  const bothOk = both.every((r) => r.ok && listed2.includes(r.result.tabId));
+  console.log("opens at the same time both kept:", bothOk ? "OK" : "FAIL", JSON.stringify({ opened: both.map((r) => r.result?.tabId), listed: listed2 }));
+  if (!bothOk) process.exitCode = 1;
   const popSnap = popup && (await call("snapshot", { tabId: popup.tabId }));
   console.log("popup is usable:", popSnap?.ok ? "OK" : "FAIL", popSnap?.ok ? "" : JSON.stringify(popSnap));
   if (!popSnap?.ok) process.exitCode = 1;
