@@ -414,7 +414,9 @@ async function run(action, p) {
     case "open": {
       // Its own window, behind the user's: tasks running side by side don't take the foreground from each other
       // or from the user, and each page is the shown tab of its window, so Chrome keeps painting it for screenshots.
-      const win = await chrome.windows.create({ url: p.url, focused: false });
+      // Starts blank and is recorded and grouped before the page loads, so a popup the page opens straight away
+      // already finds its opener on our list.
+      const win = await chrome.windows.create({ url: "about:blank", focused: false });
       const tab = win.tabs[0];
       await spawnQueue(async () => {
         const all = await spawned();
@@ -422,6 +424,8 @@ async function run(action, p) {
         await chrome.storage.session.set({ spawned: all });
       });
       await addToGroup(tab.id);
+      await chrome.tabs.update(tab.id, { url: p.url });
+      await sleep(300);
       await waitLoaded(tab.id);
       const t = await chrome.tabs.get(tab.id);
       return { tabId: t.id, url: t.url, title: t.title };
