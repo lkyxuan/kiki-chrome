@@ -226,6 +226,8 @@ export function mousePath(from, to, rand = Math.random) {
 export const TYPING_BUDGET_MS = 40_000;
 
 const ASCII_TYPABLE = /^[\x20-\x7e]$/;
+/** What one step costs on top of its pauses: the CDP calls for it (two for a key press). */
+export const STEP_ROUND_TRIP_MS = 10;
 
 /**
  * Split text into keystrokes with pauses. Printable ASCII is typed key by key; other text (Chinese, emoji…)
@@ -233,8 +235,8 @@ const ASCII_TYPABLE = /^[\x20-\x7e]$/;
  * ({ kind: "newline" }), never part of an insert: rich editors (Lexical on 即刻, …) drop an inserted "\n" and
  * lose the caret with it, so background.js decides per box how to break the line (see typeText).
  * Long text gets bigger chunks and shorter pauses so the whole thing fits the budget.
- * Returns [{ kind: "key", ch, wait } | { kind: "insert", text, wait } | { kind: "newline", wait }],
- * `wait` = pause before that step.
+ * Returns [{ kind: "key", ch, wait, hold } | { kind: "insert", text, wait } | { kind: "newline", wait, hold }],
+ * `wait` = pause before that step, `hold` = how long the key stays down.
  */
 export function typingPlan(text, rand = Math.random) {
   const chars = [...String(text).replace(/\r\n?/g, "\n")];
@@ -266,6 +268,18 @@ export function typingPlan(text, rand = Math.random) {
     while (j < chars.length && j - i < n && chars[j] !== "\n" && (group > 1 || !ASCII_TYPABLE.test(chars[j]))) chunk += chars[j++];
     steps.push({ kind: "insert", text: chunk, wait: group > 1 ? Math.min(wait, 60) : wait });
     i = j;
+  }
+  // Lines can't be merged, so text with many short lines still has many steps: then shrink the pauses and key holds
+  // (down to none) so pauses + holds + round trips stay inside the budget
+  for (const s of steps) if (s.kind !== "insert") s.hold = 15 + Math.round(rand() * 30);
+  const paced = steps.reduce((n, s) => n + s.wait + (s.hold ?? 0), 0);
+  const room = TYPING_BUDGET_MS - steps.length * STEP_ROUND_TRIP_MS;
+  if (paced > room) {
+    const f = Math.max(0, room) / paced;
+    for (const s of steps) {
+      s.wait = Math.floor(s.wait * f);
+      if (s.hold !== undefined) s.hold = Math.floor(s.hold * f);
+    }
   }
   return steps;
 }

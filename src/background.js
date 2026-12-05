@@ -408,7 +408,7 @@ async function typeText(tabId, text) {
       }
       const ev = keyEvent("shift+Enter");
       await cdp(tabId, "Input.dispatchKeyEvent", { type: "keyDown", ...ev });
-      await sleep(between(15, 45));
+      await sleep(step.hold);
       await cdp(tabId, "Input.dispatchKeyEvent", { type: "keyUp", ...ev, text: undefined });
       continue;
     }
@@ -418,7 +418,7 @@ async function typeText(tabId, text) {
     }
     const ev = charKeyEvent(step.ch);
     await cdp(tabId, "Input.dispatchKeyEvent", { type: "keyDown", ...ev });
-    await sleep(between(15, 45)); // key held down briefly (counted in typingPlan's budget)
+    await sleep(step.hold); // key held down briefly (counted in typingPlan's budget)
     await cdp(tabId, "Input.dispatchKeyEvent", { type: "keyUp", ...ev, text: undefined, unmodifiedText: undefined });
   }
 }

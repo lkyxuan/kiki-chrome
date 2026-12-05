@@ -58,7 +58,7 @@ test("publish buttons are recognised, long text is not", () => {
   for (const w of ["", "首页", "Posts you liked and everything else that goes on", "Following"]) assert.ok(!looksLikePublish(w), w);
 });
 
-import { TYPING_BUDGET_MS, charKeyEvent, clickPoint, mousePath, typingPlan } from "../src/protocol.js";
+import { STEP_ROUND_TRIP_MS, TYPING_BUDGET_MS, charKeyEvent, clickPoint, mousePath, typingPlan } from "../src/protocol.js";
 
 const seeded = (seed = 1) => () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
 
@@ -78,6 +78,15 @@ test("typing: no insert ever carries a newline (即刻's Lexical drops it and lo
     const plan = typingPlan(text, seeded(3));
     assert.ok(plan.every((s) => s.kind === "newline" || !/[\r\n]/.test(s.ch ?? s.text)), text.slice(0, 20));
     assert.equal(joined(plan), text.replace(/\r\n?/g, "\n"));
+  }
+});
+
+test("typing: many short lines still fit the time budget (pauses shrink, nothing lost)", () => {
+  for (const text of ["a\n".repeat(1000), "好\n\n".repeat(600), "line one\n".repeat(400)]) {
+    const plan = typingPlan(text, seeded(7));
+    assert.equal(joined(plan), text);
+    const ms = plan.reduce((n, s) => n + s.wait + (s.hold ?? 0) + STEP_ROUND_TRIP_MS, 0);
+    assert.ok(ms <= TYPING_BUDGET_MS, `${ms} ms`);
   }
 });
 
