@@ -10,7 +10,7 @@ const EXT = path.resolve(__dirname, "..");
 
 const PAGE = `<!doctype html><title>Test page</title>
 <input id=t placeholder="写点什么"><button onclick="document.getElementById('out').textContent='got:'+document.getElementById('t').value">发布</button>
-<div contenteditable=true aria-label="正文"></div>
+<div contenteditable=true aria-label="正文"></div><textarea aria-label="多行"></textarea>
 <input type=file id=f style="display:none" onchange="document.getElementById('out2').textContent='file:'+this.files[0].name">
 <p id=out></p><p id=out2></p>
 <a href="/?child" target=_blank>新页面</a><button onclick="window.open('/?popup','login','width=420,height=420')">登录弹窗</button>
@@ -61,6 +61,15 @@ addEventListener("click",e=>{seen.trusted&&=e.isTrusted},true);</script>`;
   console.log("describe:", JSON.stringify(await call("describe", { tabId, ref: btn })));
   console.log("type:", JSON.stringify(await call("type", { tabId, ref: box, text: "你好 Kiki" })));
   console.log("type ce:", JSON.stringify(await call("type", { tabId, ref: ce, text: "正文内容" })));
+  // line breaks: an editor gets Shift+Enter (no bare Enter that could post), a textarea gets "\n"; nothing lost around them
+  const ta = snap.result.elements.find((e) => e.name === "多行").ref;
+  await call("type", { tabId, ref: ce, text: "\n\n第二段，接着想。\nok" });
+  await call("type", { tabId, ref: ta, text: "第一行\n\n第三行 b" });
+  const lines = (await call("eval", { tabId, expression: "JSON.stringify([document.querySelector('[contenteditable]').innerText, document.querySelector('textarea').value])" })).result.value;
+  const [ceText, taText] = JSON.parse(lines);
+  const linesOk = ceText.replace(/\n+$/, "") === "正文内容\n\n第二段，接着想。\nok" && taText === "第一行\n\n第三行 b";
+  console.log("line breaks:", lines, linesOk ? "OK" : "FAIL");
+  if (!linesOk) process.exitCode = 1;
   console.log("click:", JSON.stringify(await call("click", { tabId, ref: btn })));
   const img = path.join(dir, "pic.png"); fs.writeFileSync(img, "x");
   console.log("upload:", JSON.stringify(await call("upload", { tabId, ref: file, files: [img] })));

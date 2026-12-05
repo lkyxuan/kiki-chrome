@@ -229,22 +229,31 @@ const ASCII_TYPABLE = /^[\x20-\x7e]$/;
 
 /**
  * Split text into keystrokes with pauses. Printable ASCII is typed key by key; other text (Chinese, emoji…)
- * is committed a few characters at a time like an input method does; newlines are inserted as text rather
- * than pressed as Enter, because Enter can submit a form (and posting must go through Kiki's approval).
+ * is committed a few characters at a time like an input method does. A newline is always a step of its own
+ * ({ kind: "newline" }), never part of an insert: rich editors (Lexical on 即刻, …) drop an inserted "\n" and
+ * lose the caret with it, so background.js decides per box how to break the line (see typeText).
  * Long text gets bigger chunks and shorter pauses so the whole thing fits the budget.
- * Returns [{ kind: "key", ch, wait } | { kind: "insert", text, wait }], `wait` = pause before that step.
+ * Returns [{ kind: "key", ch, wait } | { kind: "insert", text, wait } | { kind: "newline", wait }],
+ * `wait` = pause before that step.
  */
 export function typingPlan(text, rand = Math.random) {
-  const chars = [...String(text)];
+  const chars = [...String(text).replace(/\r\n?/g, "\n")];
   // ~90 ms average pause (incl. the odd longer one) + ~30 ms key hold + CDP round trips ≈ 120 ms a step;
   // if that would blow the budget, group characters so the step count fits
   const maxSteps = Math.floor(TYPING_BUDGET_MS / 120);
-  const group = Math.max(1, Math.ceil(chars.length / maxSteps));
+  // (every newline is its own step, so the rest of the text shares what is left)
+  const breaks = chars.filter((c) => c === "\n").length;
+  const group = Math.max(1, Math.ceil((chars.length - breaks) / Math.max(1, maxSteps - breaks)));
   const steps = [];
   let i = 0;
   while (i < chars.length) {
     const ch = chars[i];
     const wait = 30 + Math.round(rand() * 90) + (rand() < 0.04 ? 200 + Math.round(rand() * 300) : 0);
+    if (ch === "\n") {
+      steps.push({ kind: "newline", wait: group > 1 ? Math.min(wait, 60) : wait });
+      i += 1;
+      continue;
+    }
     if (group === 1 && ASCII_TYPABLE.test(ch)) {
       steps.push({ kind: "key", ch, wait });
       i += 1;
@@ -254,7 +263,7 @@ export function typingPlan(text, rand = Math.random) {
     const n = group * (1 + Math.floor(rand() * 3));
     let j = i;
     let chunk = "";
-    while (j < chars.length && j - i < n && (group > 1 || !ASCII_TYPABLE.test(chars[j]))) chunk += chars[j++];
+    while (j < chars.length && j - i < n && chars[j] !== "\n" && (group > 1 || !ASCII_TYPABLE.test(chars[j]))) chunk += chars[j++];
     steps.push({ kind: "insert", text: chunk, wait: group > 1 ? Math.min(wait, 60) : wait });
     i = j;
   }

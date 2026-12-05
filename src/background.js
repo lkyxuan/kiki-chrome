@@ -380,10 +380,38 @@ chrome.windows.onFocusChanged.addListener((windowId) => {
   }).catch(() => {});
 });
 
-/** Type key by key with human pauses (see typingPlan); non-ASCII is committed in small runs like an IME. */
+/**
+ * What the focused box does with a line break: "rich" for an editor (contenteditable: Lexical, Draft, ProseMirror…),
+ * "text" for anything else. Looks through open shadow roots; a box in a frame we can't see counts as "text".
+ */
+function focusedBoxKind() {
+  let el = document.activeElement;
+  while (el?.shadowRoot?.activeElement) el = el.shadowRoot.activeElement;
+  return el?.isContentEditable ? "rich" : "text";
+}
+
+/**
+ * Type key by key with human pauses (see typingPlan); non-ASCII is committed in small runs like an IME.
+ * Line breaks: an editor gets Shift+Enter, its "new line in this box" key (an inserted "\n" is dropped by Lexical and
+ * the caret stays behind, so later text lands mid-post); a textarea gets "\n" inserted. Never a bare Enter, which can
+ * submit or post (posting goes through Kiki's approval).
+ */
 async function typeText(tabId, text) {
-  for (const step of typingPlan(text)) {
+  const plan = typingPlan(text);
+  const kind = plan.some((s) => s.kind === "newline") ? await inPage(tabId, focusedBoxKind).catch(() => "text") : "text";
+  for (const step of plan) {
     if (step.wait) await sleep(step.wait);
+    if (step.kind === "newline") {
+      if (kind !== "rich") {
+        await cdp(tabId, "Input.insertText", { text: "\n" });
+        continue;
+      }
+      const ev = keyEvent("shift+Enter");
+      await cdp(tabId, "Input.dispatchKeyEvent", { type: "keyDown", ...ev });
+      await sleep(between(15, 45));
+      await cdp(tabId, "Input.dispatchKeyEvent", { type: "keyUp", ...ev, text: undefined });
+      continue;
+    }
     if (step.kind === "insert") {
       await cdp(tabId, "Input.insertText", { text: step.text });
       continue;
