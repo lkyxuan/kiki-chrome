@@ -456,7 +456,11 @@ const SHOWN_FOR = new Set(["click", "type", "key", "scroll", "upload", "screensh
 async function show(tab) {
   if (tab.active) return;
   const { kikiWindow: id } = await chrome.storage.session.get("kikiWindow");
-  if (tab.windowId === id) await chrome.tabs.update(tab.id, { active: true }).catch(() => {});
+  if (tab.windowId !== id) return;
+  // a tab of the user's in there (opened there or dragged in) may be the one they are looking at: leave it shown
+  const [groups, known] = [await ourGroups(), await spawned()];
+  const win = await chrome.windows.get(id, { populate: true }).catch(() => null);
+  if (win?.tabs.every((t) => isOurs(t, groups, known))) await chrome.tabs.update(tab.id, { active: true }).catch(() => {});
 }
 
 const usedQueue = queue();
@@ -476,19 +480,23 @@ function touch(tabId) {
 async function makeRoom(keep) {
   const [groups, known] = [await ourGroups(), await spawned()];
   const ours = (await chrome.tabs.query({})).filter((t) => isOurs(t, groups, known));
-  const over = ours.length - MAX_TABS;
+  let over = ours.length - MAX_TABS;
   if (over <= 0) return;
-  const { used = {} } = await chrome.storage.session.get("used");
-  const now = Date.now();
-  const old = ours
-    .filter((t) => t.id !== keep && now - (used[t.id] ?? 0) > KEEP_RECENT_MS)
-    .sort((a, b) => (used[a.id] ?? 0) - (used[b.id] ?? 0))
-    .slice(0, over);
-  for (const t of old) {
-    mouseAt.delete(t.id);
-    detach(t.id);
-    await chrome.tabs.remove(t.id).catch(() => {});
-  }
+  // in the same queue as touch: a task that takes up an old tab again meanwhile is seen before that tab is closed
+  await usedQueue(async () => {
+    const stale = (used, t) => t.id !== keep && Date.now() - (used[t.id] ?? 0) > KEEP_RECENT_MS;
+    let { used = {} } = await chrome.storage.session.get("used");
+    const old = ours.filter((t) => stale(used, t)).sort((a, b) => (used[a.id] ?? 0) - (used[b.id] ?? 0));
+    for (const t of old) {
+      if (over <= 0) break;
+      ({ used = {} } = await chrome.storage.session.get("used"));
+      if (!stale(used, t)) continue;
+      mouseAt.delete(t.id);
+      detach(t.id);
+      await chrome.tabs.remove(t.id).catch(() => {});
+      over--;
+    }
+  });
 }
 
 chrome.tabs.onRemoved.addListener((tabId) => {
