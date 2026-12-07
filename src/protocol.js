@@ -5,6 +5,8 @@ export const DEFAULT_SERVER = "ws://127.0.0.1:4567/ext";
 export const HEARTBEAT_MS = 20_000; // Chrome 116+: WebSocket traffic keeps the service worker alive
 export const DEBUGGER_IDLE_MS = 30_000; // detach (and drop the "is debugging" bar) after this long without actions
 export const GROUP_TITLE = "Kiki";
+export const MAX_TABS = 8; // opening a page past this many Kiki tabs closes the ones unused longest (older pages stay until then)
+export const KEEP_RECENT_MS = 5 * 60_000; // a tab used this recently is never closed for room: another task may be in the middle of it
 export const SHOT_WAIT_MS = 5_000; // a screenshot of a tab Chrome isn't painting (hidden, minimized) gives up after this and shows the tab first
 export const MAX_OPENER_DEPTH = 10;
 
