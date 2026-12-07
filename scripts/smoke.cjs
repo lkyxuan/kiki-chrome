@@ -118,6 +118,16 @@ addEventListener("click",e=>{seen.trusted&&=e.isTrusted},true);</script>`;
   const shownBack = await sw.evaluate(async (id) => (await chrome.tabs.get(id)).active, tabId);
   console.log("covered tab shown again in the Kiki window:", covered.ok && shownBack ? "OK" : "FAIL");
   if (!(covered.ok && shownBack)) process.exitCode = 1;
+  // the user opens a tab of their own in the Kiki window: Kiki stops using that window (its next page goes elsewhere)
+  const kikiWin = wins[0];
+  const userTab = await sw.evaluate(async (w) => (await chrome.tabs.create({ windowId: w, url: "about:blank#mine", active: false })).id, kikiWin);
+  const moved = await call("open", { url: "http://127.0.0.1:8711/?elsewhere" });
+  const movedWin = await sw.evaluate(async (id) => (await chrome.tabs.get(id)).windowId, moved.result.tabId);
+  const userStillShown = await sw.evaluate(async (w) => (await chrome.tabs.query({ windowId: w, active: true }))[0]?.id, kikiWin);
+  const leftOk = moved.ok && movedWin !== kikiWin && movedWin !== front0.win;
+  console.log("a window with a user tab is not used again:", leftOk ? "OK" : "FAIL", JSON.stringify({ kikiWin, movedWin, userTab, userStillShown }));
+  if (!leftOk) process.exitCode = 1;
+  await sw.evaluate(async (id) => chrome.tabs.remove(id), userTab);
   const popSnap = popup && (await call("snapshot", { tabId: popup.tabId }));
   console.log("popup is usable:", popSnap?.ok ? "OK" : "FAIL", popSnap?.ok ? "" : JSON.stringify(popSnap));
   if (!popSnap?.ok) process.exitCode = 1;

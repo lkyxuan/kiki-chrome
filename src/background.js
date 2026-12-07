@@ -428,19 +428,22 @@ async function typeText(tabId, text) {
 
 const winQueue = queue(); // two opens at once must not each find no window and make one
 
-/** The window Kiki's pages go into: the one we made, else (after a browser restart) a normal window holding only Kiki tabs. */
+/** The window Kiki's pages go into: the one we made, else (after a browser restart) another normal window holding only Kiki tabs. */
 async function kikiWindow() {
-  const { kikiWindow: id } = await chrome.storage.session.get("kikiWindow");
-  const win = id !== undefined && (await chrome.windows.get(id).catch(() => null));
-  if (win?.type === "normal") return win.id;
   const [groups, known] = [await ourGroups(), await spawned()];
+  // never a window with the user's own tabs in it (one they opened there or dragged in): a new tab shown there
+  // would cover what they were looking at. Then pages go to another Kiki window, or a new one.
+  const onlyOurs = async (id) => {
+    const w = id !== undefined && (await chrome.windows.get(id, { populate: true }).catch(() => null));
+    return w?.type === "normal" && w.tabs.every((t) => isOurs(t, groups, known));
+  };
+  const { kikiWindow: id } = await chrome.storage.session.get("kikiWindow");
+  if (await onlyOurs(id)) return id;
   for (const g of groups) {
     const grp = await chrome.tabGroups.get(g).catch(() => null);
-    const w = grp && (await chrome.windows.get(grp.windowId, { populate: true }).catch(() => null));
-    // never a window with the user's own tabs in it: a new tab shown there would cover what they were looking at
-    if (w?.type === "normal" && w.tabs.every((t) => isOurs(t, groups, known))) {
-      await chrome.storage.session.set({ kikiWindow: w.id });
-      return w.id;
+    if (grp && grp.windowId !== id && (await onlyOurs(grp.windowId))) {
+      await chrome.storage.session.set({ kikiWindow: grp.windowId });
+      return grp.windowId;
     }
   }
   return undefined;
