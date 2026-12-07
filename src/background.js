@@ -526,24 +526,27 @@ async function run(action, p) {
       // paints it for screenshots; a task whose tab another one has covered gets it shown again before acting (show).
       // Starts blank and is recorded and grouped before the page loads, so a popup the page opens straight away
       // already finds its opener on our list.
+      // the new tab is recorded as ours before the next open looks at the window (else it would count as the user's)
       const tab = await winQueue(async () => {
         const id = await kikiWindow();
+        let tab;
         if (id !== undefined) {
           // created in the background, then shown: tabs.create with active: true also brings its window to the front
-          const tab = await chrome.tabs.create({ windowId: id, url: "about:blank", active: false });
+          tab = await chrome.tabs.create({ windowId: id, url: "about:blank", active: false });
           await chrome.tabs.update(tab.id, { active: true });
-          return tab;
+        } else {
+          const win = await chrome.windows.create({ url: "about:blank", focused: false });
+          await chrome.storage.session.set({ kikiWindow: win.id });
+          tab = win.tabs[0];
         }
-        const win = await chrome.windows.create({ url: "about:blank", focused: false });
-        await chrome.storage.session.set({ kikiWindow: win.id });
-        return win.tabs[0];
+        await spawnQueue(async () => {
+          const all = await spawned();
+          all[tab.id] = [];
+          await chrome.storage.session.set({ spawned: all });
+        });
+        await addToGroup(tab.id);
+        return tab;
       });
-      await spawnQueue(async () => {
-        const all = await spawned();
-        all[tab.id] = [];
-        await chrome.storage.session.set({ spawned: all });
-      });
-      await addToGroup(tab.id);
       await touch(tab.id);
       await makeRoom(tab.id);
       await chrome.tabs.update(tab.id, { url: p.url });
