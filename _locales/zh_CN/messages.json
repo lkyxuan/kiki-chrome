@@ -1,9 +1,9 @@
 {
   "extName": {
-    "message": "Kiki 浏览器"
+    "message": "Kiki"
   },
   "extDesc": {
-    "message": "让这台 Mac 上的 Kiki 使用这个 Chrome Profile（一个 Profile 一个账号）。"
+    "message": "让 Kiki 的成员用这个 Chrome Profile 干活，用这里已登录的账号。"
   },
   "stConnected": {
     "message": "已连上 Kiki"
