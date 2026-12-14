@@ -1,9 +1,9 @@
 {
   "extName": {
-    "message": "Kiki Browser"
+    "message": "Kiki"
   },
   "extDesc": {
-    "message": "Lets Kiki on this Mac use this Chrome profile (one account per profile)."
+    "message": "Lets your Kiki team members work in this Chrome profile, with the accounts already signed in here."
   },
   "stConnected": {
     "message": "Connected to Kiki"
