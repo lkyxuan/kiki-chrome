@@ -23,12 +23,13 @@ addEventListener("click",e=>{seen.trusted&&=e.isTrusted},true);</script>`;
 (async () => {
   const web = http.createServer((q, r) => { r.setHeader("content-type", "text/html; charset=utf-8"); r.end(PAGE); }).listen(8711);
   const wss = new WebSocketServer({ port: 8712, path: "/ext" });
-  let sock, nextId = 1; const pending = new Map(); let helloMsg;
+  let sock, nextId = 1; const pending = new Map(); let helloMsg; const states = [];
   const connected = new Promise((res) => wss.on("connection", (s) => {
     s.on("message", (d) => {
       const m = JSON.parse(d);
       if (m.type === "hello" && m.token === "bad") return s.close(4001, "pairing code refused");
       if (m.type === "hello") { helloMsg = m; sock = s; s.send(JSON.stringify({ type: "welcome", name: "test" })); res(); }
+      if (m.type === "state") states.push(m.stopped);
       if (m.type === "result") { pending.get(m.id)(m); pending.delete(m.id); }
     });
   }));
@@ -138,6 +139,123 @@ addEventListener("click",e=>{seen.trusted&&=e.isTrusted},true);</script>`;
   console.log("foreign tab:", JSON.stringify(await call("click", { tabId: otherId, ref: 1 })));
   console.log("bad action:", JSON.stringify(await call("rm", {})));
   console.log("close:", JSON.stringify(await call("close", { tabId })));
+  // the user stops Kiki: what is running breaks off at once, nothing starts again until Continue
+  const until0 = async (f, ms = 8000) => { const t = Date.now(); while (!(await f())) { if (Date.now() - t > ms) return false; await new Promise((r) => setTimeout(r, 50)); } return true; };
+  const check = (name, good, more = "") => { console.log(`${name}:`, good ? "OK" : "FAIL", good ? "" : more); if (!good) process.exitCode = 1; };
+  const tabCount = () => sw.evaluate(async () => (await chrome.tabs.query({})).length);
+  const debugged = (id) => sw.evaluate((tabId) => chrome.debugger.sendCommand({ tabId }, "Runtime.evaluate", { expression: "1" }).then(() => true, () => false), id); // only while attached
+  const isStopped = (r) => !r.ok && /^STOPPED_BY_USER/.test(r.error);
+  const LONG = "the quick brown fox jumps over the lazy dog ".repeat(6);
+  const waysToStop = {
+    "Cancel on Chrome's bar": () => sw.evaluate(async (tabId) => { await chrome.debugger.detach({ tabId }); chrome.debugger.onDetach.dispatch({ tabId }, "canceled_by_user"); }, opened2.result.tabId),
+    "stop in Kiki": () => call("admin.stop", { stopped: true }),
+  };
+  for (const [name, stop] of Object.entries(waysToStop)) {
+    states.length = 0;
+    const id = opened2.result.tabId;
+    const input = (await call("snapshot", { tabId: id })).result.elements.find((e) => e.name === "写点什么").ref;
+    const typing = call("type", { tabId: id, ref: input, text: LONG, clear: true });
+    await until0(async () => (await sw.evaluate(async (id) => (await chrome.scripting.executeScript({ target: { tabId: id }, func: () => document.getElementById("t").value }))[0].result, id)).length > 8);
+    const t0 = Date.now();
+    await stop();
+    const cut = await typing;
+    const took = Date.now() - t0;
+    const value = () => sw.evaluate(async (id) => (await chrome.scripting.executeScript({ target: { tabId: id }, func: () => document.getElementById("t").value }))[0].result, id);
+    const at = await value(), tabs0 = await tabCount();
+    const after = [await call("type", { tabId: id, text: "more" }), await call("open", { url: "http://127.0.0.1:8711/?again" }), await call("navigate", { tabId: id, url: "http://127.0.0.1:8711/?again" })];
+    await new Promise((r) => setTimeout(r, 1200));
+    const still = await value();
+    check(`${name} breaks off typing and nothing starts again`, isStopped(cut) && took < 1500 && at.length > 0 && at.length < LONG.length && still === at && after.every(isStopped) && (await tabCount()) === tabs0 && !(await debugged(id)) && JSON.stringify(states) === "[true]", JSON.stringify({ cut, took, at: at.length, still: still.length, after, states, debugged: await debugged(id) }));
+    const look = await call("admin.screenshot", { tabId: (await call("admin.tabs")).result.tabs.find((t) => t.active)?.tabId });
+    check("a look while stopped, without the debugger", look.ok && look.result.data.length > 1000 && !(await debugged(id)), JSON.stringify(look).slice(0, 200));
+    // the user switches to a tab of their own (and back) just as the picture is taken: no picture of it
+    const shown = (await call("admin.tabs")).result.tabs.find((t) => t.active).tabId;
+    await sw.evaluate(async (id) => {
+      const { windowId } = await chrome.tabs.get(id);
+      const real = chrome.tabs.captureVisibleTab;
+      chrome.tabs.captureVisibleTab = async (...a) => {
+        const own = await chrome.tabs.create({ windowId, url: "http://127.0.0.1:8711/?my-own", active: true });
+        while ((await chrome.tabs.get(own.id)).status !== "complete") await new Promise((r) => setTimeout(r, 50));
+        const pic = await real.apply(chrome.tabs, a);
+        await chrome.tabs.update(id, { active: true });
+        await chrome.tabs.remove(own.id);
+        chrome.tabs.captureVisibleTab = real;
+        return pic;
+      };
+    }, shown);
+    const peeked = await call("admin.screenshot", { tabId: shown });
+    check("a look never returns the user's own tab", !peeked.ok && /behind another/.test(peeked.error), JSON.stringify(peeked).slice(0, 200));
+    // a new connection (Kiki or Chrome restarted) says it is still stopped
+    await sw.evaluate(() => chrome.storage.local.set({ server: `ws://127.0.0.1:8712/ext?${Date.now()}` }));
+    const told = await until0(() => helloMsg.stopped === true);
+    await until0(async () => (await sw.evaluate(() => chrome.storage.session.get("status"))).status?.state === "connected");
+    check("still stopped after reconnecting", told && isStopped(await call("open", { url: "http://127.0.0.1:8711/?again" })) && (await sw.evaluate(() => chrome.storage.local.get("stopped"))).stopped === true);
+    const pop0 = await ctx.newPage();
+    await pop0.goto(`chrome-extension://${sw.url().split("/")[2]}/popup.html`);
+    await until0(async () => (await pop0.textContent("#stop")) === "继续");
+    await pop0.click("#stop");
+    const flipped = await until0(async () => (await pop0.textContent("#stop")) === "停止");
+    await pop0.close();
+    check("Continue in the popup", flipped && states.at(-1) === false && (await call("type", { tabId: id, text: "more" })).ok, JSON.stringify(states));
+    await sw.evaluate(() => chrome.storage.local.set({ server: "ws://127.0.0.1:8712/ext" }));
+    await until0(() => helloMsg.stopped === undefined);
+    await until0(async () => (await sw.evaluate(() => chrome.storage.session.get("status"))).status?.state === "connected");
+  }
+  // Continue lets new calls in, never one that already answered "stopped"; a call that only just started doesn't slip through
+  {
+    const id = opened2.result.tabId;
+    const value = () => sw.evaluate(async (id) => (await chrome.scripting.executeScript({ target: { tabId: id }, func: () => document.getElementById("t").value }))[0].result, id);
+    const input = (await call("snapshot", { tabId: id })).result.elements.find((e) => e.name === "写点什么").ref;
+    const typing = call("type", { tabId: id, ref: input, text: LONG, clear: true });
+    await until0(async () => { const v = await value(); return v.length > 8 && v.length < LONG.length && LONG.startsWith(v); });
+    call("admin.stop", { stopped: true });
+    await call("admin.stop", { stopped: false });
+    const cut = await typing;
+    const at = await value();
+    await new Promise((r) => setTimeout(r, 1500));
+    check("Continue doesn't bring a stopped typing back", isStopped(cut) && (await value()) === at && at.length < LONG.length, JSON.stringify({ at: at.length, now: (await value()).length }));
+    const url = () => sw.evaluate(async (id) => (await chrome.tabs.get(id)).url, id);
+    const url0 = await url(), tabs0 = await tabCount();
+    const late = [call("navigate", { tabId: id, url: "http://127.0.0.1:8711/?late" }), call("close", { tabId: id }), call("open", { url: "http://127.0.0.1:8711/?late" })];
+    call("admin.stop", { stopped: true });
+    await call("admin.stop", { stopped: false });
+    const got = await Promise.all(late);
+    await new Promise((r) => setTimeout(r, 1500));
+    check("calls stopped just as they start change nothing", got.every(isStopped) && (await tabCount()) === tabs0 && (await url()) === url0, JSON.stringify({ got, url: await url().catch(String), tabs: [tabs0, await tabCount()] }));
+  }
+  // closing: a login popup that goes away and a tab Kiki closes itself don't stop it; the user closing the tab Kiki works in does
+  states.length = 0;
+  const opener = (await call("open", { url: "http://127.0.0.1:8711/?opener" })).result.tabId;
+  await call("click", { tabId: opener, ref: (await call("snapshot", { tabId: opener })).result.elements.find((e) => e.name === "登录弹窗").ref });
+  let login;
+  await until0(async () => (login = (await call("tabs")).result.tabs.find((t) => t.openerTabId === opener)));
+  await call("snapshot", { tabId: login.tabId });
+  await sw.evaluate((id) => chrome.tabs.remove(id), login.tabId);
+  const own = (await call("open", { url: "http://127.0.0.1:8711/?own" })).result.tabId;
+  await call("close", { tabId: own });
+  await new Promise((r) => setTimeout(r, 500));
+  // a tab of the user's own that a call was refused on is still just theirs
+  const theirs = await sw.evaluate(async () => (await chrome.tabs.create({ url: "http://127.0.0.1:8711/?theirs", active: false })).id);
+  const refusedOn = await call("snapshot", { tabId: theirs });
+  await sw.evaluate((id) => chrome.tabs.remove(id), theirs);
+  await new Promise((r) => setTimeout(r, 500));
+  check("closing the user's own tab doesn't stop it", !refusedOn.ok && states.length === 0, JSON.stringify({ refusedOn, states }));
+  check("a popup closing and Kiki's own close don't stop it", states.length === 0, JSON.stringify(states));
+  await sw.evaluate((id) => chrome.tabs.remove(id), opener);
+  await until0(() => states.length > 0);
+  check("closing the tab Kiki works in stops it", JSON.stringify(states) === "[true]" && isStopped(await call("open", { url: "http://127.0.0.1:8711/?again" })), JSON.stringify(states));
+  await call("admin.stop", { stopped: false });
+  // the same in the middle of typing that has gone on for longer than "recently used" (the clock is moved, not waited for)
+  states.length = 0;
+  const busy = (await call("open", { url: "http://127.0.0.1:8711/?busy" })).result.tabId;
+  const long = call("type", { tabId: busy, ref: (await call("snapshot", { tabId: busy })).result.elements.find((e) => e.name === "写点什么").ref, text: LONG });
+  await until0(async () => (await sw.evaluate(async (id) => (await chrome.scripting.executeScript({ target: { tabId: id }, func: () => document.getElementById("t").value }))[0].result, busy)).length > 3);
+  await sw.evaluate((id) => { const real = Date.now; Date.now = () => real() + 60_000; setTimeout(() => (Date.now = real), 1500); return chrome.tabs.remove(id); }, busy);
+  const lost = await long;
+  await until0(() => states.length > 0, 1200);
+  check("closing the tab in the middle of a long typing stops it", JSON.stringify(states) === "[true]" && !lost.ok, JSON.stringify({ states, lost }));
+  await new Promise((r) => setTimeout(r, 1000));
+  await call("admin.stop", { stopped: false });
   // too many: old pages stay until opening one more takes Kiki past 8 tabs, then the ones unused longest close;
   // one used in the last few minutes stays even then
   const kikiTabs = async () => (await call("tabs")).result.tabs.map((t) => t.tabId);

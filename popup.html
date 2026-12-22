@@ -19,6 +19,7 @@
   .hint { font-size:11px; color:var(--muted); margin-top:4px; }
   button { margin-top:14px; width:100%; padding:9px; border:0; border-radius:8px; background:var(--accent); color:#131419; font:inherit; font-weight:600; cursor:pointer; }
   button:disabled { opacity:.75; cursor:default; }
+  button.plain { margin:0 0 10px; border:1px solid var(--line); background:var(--field); color:var(--fg); }
   .err { color:#d93025; }
   @media (prefers-color-scheme: dark) { .err { color:#ff6b5e; } }
   details { margin-top:12px; color:var(--muted); font-size:12px; }
@@ -27,6 +28,8 @@
 <body>
   <h1><i></i>Kiki</h1>
   <div class="status"><span class="dot" id="dot"></span><span id="status"></span></div>
+  <div class="hint" id="stopHint" data-i18n="hintStopped" hidden></div>
+  <button id="stop" class="plain" hidden></button>
 
   <label for="name" data-i18n="lblName"></label>
   <input id="name" data-i18n-placeholder="phName" maxlength="40">

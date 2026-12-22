@@ -126,5 +126,14 @@
   "detailSep": {
     "message": "：",
     "description": "Between a status and its reason"
+  },
+  "btnStop": {
+    "message": "停止"
+  },
+  "btnContinue": {
+    "message": "继续"
+  },
+  "hintStopped": {
+    "message": "Kiki 在这个浏览器里已停止。你点「继续」之前，它什么都不会做。"
   }
 }
