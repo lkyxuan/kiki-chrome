@@ -1,5 +1,5 @@
 // Service worker: keeps one WebSocket to Kiki on this Mac and runs the actions Kiki sends,
-// only inside tabs this extension opened (the "Kiki" tab groups) and the tabs those popped up.
+// only inside tabs this extension opened and the tabs those popped up.
 import { ACTIONS, DEBUGGER_IDLE_MS, DEFAULT_SERVER, GROUP_TITLE, HEARTBEAT_MS, KEEP_RECENT_MS, MAX_TABS, SHOT_WAIT_MS, STOPPED, WORKING_MS, backoff, charKeyEvent, clickPoint, closeMeansStop, fail, hello, keyEvent, mousePath, ok, newInstallId, openerPath, parseCall, typingPlan, validName } from "./protocol.js";
 import { barAway, drawBar } from "./bar.js";
 import { deepQuery, findText, locate, markRef, pointInfo, putFiles, snapshotPage, unmarkRef } from "./page.js";
@@ -256,7 +256,7 @@ async function onMessage(sock, data) {
   }
 }
 
-// ---------- tab groups: we only touch tabs we opened, and what they popped up ----------
+// ---------- our tabs: we only touch tabs we opened, and what they popped up ----------
 
 /** Runs the jobs given to it one after another, in the order they were given. */
 function queue() {
@@ -267,70 +267,54 @@ function queue() {
     return run;
   };
 }
-// Two tasks opening at once must not both read the group list, each add their own group and overwrite the other's;
-// a popup that opens the next popup at once must see its parent recorded first. So these go one at a time.
-const groupQueue = queue();
+// Two tasks opening at once must not overwrite each other's entry in the list below, and a popup that opens the next
+// popup at once must see its parent recorded first. So these go one at a time.
 const spawnQueue = queue();
 const poppedAt = new Map(); // windowId -> when a Kiki tab last popped a tab up into it (see onFocusChanged)
 
-// Pages Kiki opens are tabs of one Kiki window (see open); tab groups live inside one window, so there is one
-// "Kiki" group per window (more than one only if that window was closed in between or a tab was dragged out). We keep their ids; after a browser restart Chrome restores
-// them under new ids, and we adopt them by title.
-const ourGroups = () => groupQueue(groupsNow);
-
-/** Only from inside groupQueue. */
-async function groupsNow() {
-  const { groups = [], group } = await chrome.storage.local.get(["groups", "group"]);
-  const ids = [...new Set([...groups, ...(group !== undefined ? [group] : [])])];
-  const alive = [];
-  for (const id of ids) if (await chrome.tabGroups.get(id).then(() => true, () => false)) alive.push(id);
-  if (alive.length < ids.length || !ids.length) {
-    // with no Chrome window open at all, query throws "No current window" (Chrome 159): no window means no groups, not a failure
-    const titled = await chrome.tabGroups.query({ title: GROUP_TITLE }).catch(async (e) => {
-      if ((await chrome.windows.getAll()).length) throw e;
-      return [];
-    });
-    for (const g of titled) if (!alive.includes(g.id)) alive.push(g.id);
-  }
-  if (alive.length !== groups.length || group !== undefined || alive.some((id, i) => id !== groups[i])) {
-    await chrome.storage.local.set({ groups: alive });
-    if (group !== undefined) await chrome.storage.local.remove("group"); // single-group layout from 0.1.8 and before
-  }
-  return new Set(alive);
-}
-
 // Kiki tabs by id: tabId -> where it came from (openerPath; [] for a tab open made). Kept for this browser session
-// only (tab ids change after a restart). Popup windows can't hold a tab group, so this list is what makes them ours,
-// and a popup whose opener closed itself straight away is still recognised (the opener's entry outlives its tab
+// only: tab ids change after a restart, so pages Chrome brings back then are the user's to keep or close.
+// No tab group around them: Chrome saves every group by itself and keeps it on the bookmarks bar once its tabs are
+// closed (whoever closes them), and no extension can delete it there, so each batch of pages would leave one more
+// "Kiki" behind. A popup whose opener closed itself straight away is still recognised (the opener's entry outlives its tab
 // until the events before its removal are handled).
 async function spawned() {
   return (await chrome.storage.session.get("spawned")).spawned || {};
 }
 
-function isOurs(tab, groups, known) {
-  return !!tab && (groups.has(tab.groupId) || String(tab.id) in known);
+function isOurs(tab, known) {
+  return !!tab && String(tab.id) in known;
 }
 
 async function ownTab(tabId) {
   const tab = await chrome.tabs.get(tabId).catch(() => null);
-  if (!isOurs(tab, await ourGroups(), await spawned())) throw new Error(`tab ${tabId} is not a Kiki tab; open one with open`);
+  if (!isOurs(tab, await spawned())) throw new Error(`tab ${tabId} is not a Kiki tab; open one with open`);
   return tab;
 }
 
-/** Put a tab into the Kiki group of its own window (creating that group the first time). */
-function addToGroup(tabId) {
-  return groupQueue(async () => {
-    const tab = await chrome.tabs.get(tabId);
-    const groups = await groupsNow();
-    for (const id of groups) {
-      const g = await chrome.tabGroups.get(id).catch(() => null);
-      if (g?.windowId === tab.windowId) return chrome.tabs.group({ groupId: id, tabIds: [tabId] });
-    }
-    const id = await chrome.tabs.group({ tabIds: [tabId], createProperties: { windowId: tab.windowId } }); // default is the focused window: would pull the tab over
-    await chrome.tabGroups.update(id, { title: GROUP_TITLE, color: "orange" });
-    await chrome.storage.local.set({ groups: [...groups, id] });
-    return id;
-  });
+/**
+ * Up to 0.1.15 Kiki's tabs sat in an orange "Kiki" group. Take the tabs of such a group over and dissolve it: that also
+ * removes its saved copy from the bookmarks bar. Once, and not before Kiki's first call: right after Chrome starts, the
+ * groups of the last session may not be back yet.
+ */
+let leaving;
+const leaveOldGroups = () => (leaving ??= dissolveOldGroups().catch(() => (leaving = undefined)));
+async function dissolveOldGroups() {
+  const { groups, group } = await chrome.storage.local.get(["groups", "group"]);
+  if (groups === undefined && group === undefined) return;
+  const ids = new Set([...(groups || []), group]);
+  // a restart gives groups new ids, so also by title and color; with no window open at all query throws: no groups then
+  const old = (await chrome.tabGroups.query({ title: GROUP_TITLE }).catch(() => [])).filter((g) => ids.has(g.id) || g.color === "orange");
+  for (const g of old) {
+    const tabs = await chrome.tabs.query({ groupId: g.id });
+    await spawnQueue(async () => {
+      const all = await spawned();
+      for (const t of tabs) all[t.id] ??= [];
+      await chrome.storage.session.set({ spawned: all });
+    });
+    if (tabs.length) await chrome.tabs.ungroup(tabs.map((t) => t.id));
+  }
+  await chrome.storage.local.remove(["groups", "group"]);
 }
 
 // A Kiki tab popped up a new one (a link with target=_blank, window.open, a login popup): it is a Kiki tab too,
@@ -340,21 +324,13 @@ chrome.tabs.onCreated.addListener((tab) => {
   if (!Number.isInteger(tab.openerTabId)) return;
   spawnQueue(async () => {
     const all = await spawned();
-    if (!(String(tab.openerTabId) in all)) {
-      const opener = await chrome.tabs.get(tab.openerTabId).catch(() => null);
-      if (!isOurs(opener, await ourGroups(), all)) return false;
-    }
+    if (!(String(tab.openerTabId) in all)) return false;
     all[tab.id] = openerPath(tab.openerTabId, all);
     await chrome.storage.session.set({ spawned: all });
     poppedAt.set(tab.windowId, Date.now());
     return true;
   })
-    .then(async (ours) => {
-      // in a normal window it joins that window's Kiki group so the user can see it is Kiki's (popup windows have no groups)
-      if (ours) await touch(tab.id);
-      const win = ours && (await chrome.windows.get(tab.windowId).catch(() => null));
-      if (win?.type === "normal") await addToGroup(tab.id);
-    })
+    .then((ours) => ours && touch(tab.id))
     .catch(() => {});
 });
 
@@ -564,22 +540,22 @@ async function typeText(goOn, tabId, text) {
 
 const winQueue = queue(); // two opens at once must not each find no window and make one
 
-/** The window Kiki's pages go into: the one we made, else (after a browser restart) another normal window holding only Kiki tabs. */
+/** The window Kiki's pages go into: the one we made, else another normal window holding only Kiki tabs. */
 async function kikiWindow() {
-  const [groups, known] = [await ourGroups(), await spawned()];
+  const known = await spawned();
   // never a window with the user's own tabs in it (one they opened there or dragged in): a new tab shown there
   // would cover what they were looking at. Then pages go to another Kiki window, or a new one.
   const onlyOurs = async (id) => {
     const w = id !== undefined && (await chrome.windows.get(id, { populate: true }).catch(() => null));
-    return w?.type === "normal" && w.tabs.every((t) => isOurs(t, groups, known));
+    return w?.type === "normal" && w.tabs.every((t) => isOurs(t, known));
   };
   const { kikiWindow: id } = await chrome.storage.session.get("kikiWindow");
   if (await onlyOurs(id)) return id;
-  for (const g of groups) {
-    const grp = await chrome.tabGroups.get(g).catch(() => null);
-    if (grp && grp.windowId !== id && (await onlyOurs(grp.windowId))) {
-      await chrome.storage.session.set({ kikiWindow: grp.windowId });
-      return grp.windowId;
+  const others = new Set((await chrome.tabs.query({})).filter((t) => isOurs(t, known)).map((t) => t.windowId));
+  for (const other of others) {
+    if (other !== id && (await onlyOurs(other))) {
+      await chrome.storage.session.set({ kikiWindow: other });
+      return other;
     }
   }
   return undefined;
@@ -594,10 +570,10 @@ async function show(goOn, tab) {
   const { kikiWindow: id } = await chrome.storage.session.get("kikiWindow");
   if (tab.windowId !== id) return;
   // a tab of the user's in there (opened there or dragged in) may be the one they are looking at: leave it shown
-  const [groups, known] = [await ourGroups(), await spawned()];
+  const known = await spawned();
   const win = await chrome.windows.get(id, { populate: true }).catch(() => null);
   goOn();
-  if (win?.tabs.every((t) => isOurs(t, groups, known))) await chrome.tabs.update(tab.id, { active: true }).catch(() => {});
+  if (win?.tabs.every((t) => isOurs(t, known))) await chrome.tabs.update(tab.id, { active: true }).catch(() => {});
 }
 
 const usedQueue = queue();
@@ -616,8 +592,8 @@ function touch(tabId) {
  * longest close, oldest first. One used in the last KEEP_RECENT_MS stays even then: another task may be mid-way in it.
  */
 async function makeRoom(goOn, keep) {
-  const [groups, known] = [await ourGroups(), await spawned()];
-  const ours = (await chrome.tabs.query({})).filter((t) => isOurs(t, groups, known));
+  const known = await spawned();
+  const ours = (await chrome.tabs.query({})).filter((t) => isOurs(t, known));
   let over = ours.length - MAX_TABS;
   if (over <= 0) return;
   // in the same queue as touch: a task that takes up an old tab again meanwhile is seen before that tab is closed
@@ -648,6 +624,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 // ---------- actions ----------
 
 async function run(action, p, goOn) {
+  await leaveOldGroups();
   if (ACTIONS[action].tab) {
     const tab = await ownTab(p.tabId);
     if (action.startsWith("admin.")) return act(action, p, goOn);
@@ -696,9 +673,8 @@ async function act(action, p, goOn) {
     }
     case "admin.tabs":
     case "tabs": {
-      const groups = await ourGroups();
       const known = await spawned();
-      const tabs = (await chrome.tabs.query({})).filter((t) => groups.has(t.groupId) || String(t.id) in known);
+      const tabs = (await chrome.tabs.query({})).filter((t) => isOurs(t, known));
       // openerTabId / openerPath: which tab popped this one up, nearest first (none for tabs open made)
       const row = (t) => {
         const path = known[t.id]?.length ? known[t.id] : openerPath(t.openerTabId);
@@ -710,7 +686,7 @@ async function act(action, p, goOn) {
       // A new tab in the one Kiki window, behind the user's: tasks running side by side share that window instead of
       // piling up a window each, and never take the foreground from the user. The tab is shown in its window, so Chrome
       // paints it for screenshots; a task whose tab another one has covered gets it shown again before acting (show).
-      // Starts blank and is recorded and grouped before the page loads, so a popup the page opens straight away
+      // Starts blank and is recorded before the page loads, so a popup the page opens straight away
       // already finds its opener on our list.
       // the new tab is recorded as ours before the next open looks at the window (else it would count as the user's)
       const tab = await winQueue(async () => {
@@ -731,7 +707,6 @@ async function act(action, p, goOn) {
           all[tab.id] = [];
           await chrome.storage.session.set({ spawned: all });
         });
-        await addToGroup(tab.id);
         return tab;
       });
       await touch(tab.id);

@@ -44,6 +44,25 @@ addEventListener("click",e=>{seen.trusted&&=e.isTrusted},true);</script>`;
   const status = await sw.evaluate(() => chrome.storage.session.get("status"));
   console.log("status:", JSON.stringify(status));
 
+  // a "Kiki" group left by 0.1.15 (its id changed in a restart): its page stays Kiki's, the group goes; the user's own groups stay
+  const left = await sw.evaluate(async () => {
+    const make = async (title, color) => {
+      const { id } = await chrome.tabs.create({ url: "http://127.0.0.1:8711/?left", active: false });
+      await chrome.tabGroups.update(await chrome.tabs.group({ tabIds: [id] }), { title, color });
+      return id;
+    };
+    await chrome.storage.local.set({ groups: [123456] });
+    return { old: await make("Kiki", "orange"), theirs: [await make("工作", "orange"), await make("Kiki", "blue")] };
+  });
+  const adopted = (await call("tabs")).result.tabs.map((t) => t.tabId);
+  const grouped = (ids) => sw.evaluate(async (ids) => (await Promise.all(ids.map((id) => chrome.tabs.get(id)))).map((t) => t.groupId !== -1), ids);
+  const leftOver = await sw.evaluate(() => chrome.storage.local.get(["groups", "group"]));
+  const leftOk0 = JSON.stringify(adopted) === JSON.stringify([left.old]) && !(await grouped([left.old]))[0] && (await grouped(left.theirs)).every(Boolean) && !Object.keys(leftOver).length;
+  console.log("an old Kiki group is dissolved, the user's groups stay:", leftOk0 ? "OK" : "FAIL", JSON.stringify({ left, adopted, leftOver }));
+  if (!leftOk0) process.exitCode = 1;
+  await call("close", { tabId: left.old });
+  await sw.evaluate((ids) => chrome.tabs.remove(ids), left.theirs);
+
   // the user's own window and tab: open and screenshot must leave them in front
   const mine = await ctx.newPage(); await mine.goto("http://127.0.0.1:8711/?mine"); await mine.bringToFront();
   const front = () => sw.evaluate(async () => { const w = await chrome.windows.getLastFocused({ populate: true }); return { win: w.id, tab: w.tabs.find((t) => t.active).url }; });
@@ -106,6 +125,11 @@ addEventListener("click",e=>{seen.trusted&&=e.isTrusted},true);</script>`;
   const openersOk = listed.openers === true && child?.openerTabId === tabId && popup?.openerTabId === tabId && JSON.stringify(popup?.openerPath) === JSON.stringify([tabId]) && !listed.tabs.some((t) => t.url.endsWith("?mine"));
   console.log("popups reported with their opener:", openersOk ? "OK" : "FAIL");
   if (!openersOk) process.exitCode = 1;
+  // Chrome saves every tab group on the bookmarks bar for good, and no extension can delete it there: Kiki makes none
+  const inGroups = await grouped(listed.tabs.map((t) => t.tabId));
+  const noGroups = inGroups.length >= 4 && !inGroups.includes(true);
+  console.log("Kiki's tabs are in no tab group:", noGroups ? "OK" : "FAIL", JSON.stringify(inGroups));
+  if (!noGroups) process.exitCode = 1;
   // two tasks opening at the same moment: both tabs stay Kiki's, in the one Kiki window
   const both = await Promise.all([call("open", { url: "http://127.0.0.1:8711/?t1" }), call("open", { url: "http://127.0.0.1:8711/?t2" })]);
   const listed2 = (await call("tabs")).result.tabs.map((t) => t.tabId);
@@ -134,9 +158,11 @@ addEventListener("click",e=>{seen.trusted&&=e.isTrusted},true);</script>`;
   console.log("popup is usable:", popSnap?.ok ? "OK" : "FAIL", popSnap?.ok ? "" : JSON.stringify(popSnap));
   if (!popSnap?.ok) process.exitCode = 1;
   // a tab we did not open must be refused
-  const other = await ctx.newPage(); await other.goto("http://127.0.0.1:8711/");
-  const otherId = await sw.evaluate(async () => (await chrome.tabs.query({ url: "http://127.0.0.1:8711/*" })).find((t) => t.groupId === -1).id);
-  console.log("foreign tab:", JSON.stringify(await call("click", { tabId: otherId, ref: 1 })));
+  const other = await ctx.newPage(); await other.goto("http://127.0.0.1:8711/?other");
+  const otherId = await sw.evaluate(async () => (await chrome.tabs.query({ url: "http://127.0.0.1:8711/?other" }))[0].id);
+  const foreign = await call("click", { tabId: otherId, ref: 1 });
+  console.log("foreign tab refused:", !foreign.ok && /is not a Kiki tab/.test(foreign.error) ? "OK" : "FAIL", JSON.stringify(foreign));
+  if (foreign.ok) process.exitCode = 1;
   console.log("bad action:", JSON.stringify(await call("rm", {})));
   console.log("close:", JSON.stringify(await call("close", { tabId })));
   // the user stops Kiki: what is running breaks off at once, nothing starts again until Continue
