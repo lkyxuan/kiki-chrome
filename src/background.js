@@ -613,8 +613,20 @@ async function run(action, p, goOn) {
     case "admin.screenshot": {
       // a look while stopped: no debugger (that would put its bar back), so only the tab its window is showing
       const tab = await chrome.tabs.get(p.tabId);
-      if (!tab.active) throw new Error("this tab is behind another one; only the tab shown in its window can be looked at while stopped");
-      const url = await chrome.tabs.captureVisibleTab(tab.windowId, { format: "jpeg", quality: 70 });
+      const behind = "this tab is behind another one; only the tab shown in its window can be looked at while stopped";
+      // the picture is of whatever its window shows: if another tab was shown meanwhile, it may be the user's, so drop it
+      let switched = false;
+      const onSwitch = (i) => (switched ||= i.windowId === tab.windowId);
+      chrome.tabs.onActivated.addListener(onSwitch);
+      let url;
+      try {
+        if (!(await chrome.tabs.get(p.tabId)).active) throw new Error(behind);
+        url = await chrome.tabs.captureVisibleTab(tab.windowId, { format: "jpeg", quality: 70 });
+        const now = await chrome.tabs.get(p.tabId);
+        if (switched || !now.active || now.windowId !== tab.windowId) throw new Error(behind);
+      } finally {
+        chrome.tabs.onActivated.removeListener(onSwitch);
+      }
       return { mime: "image/jpeg", data: url.slice(url.indexOf(",") + 1) };
     }
     case "admin.tabs":

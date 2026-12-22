@@ -168,6 +168,23 @@ addEventListener("click",e=>{seen.trusted&&=e.isTrusted},true);</script>`;
     check(`${name} breaks off typing and nothing starts again`, isStopped(cut) && took < 1500 && at.length > 0 && at.length < LONG.length && still === at && after.every(isStopped) && (await tabCount()) === tabs0 && !(await debugged(id)) && JSON.stringify(states) === "[true]", JSON.stringify({ cut, took, at: at.length, still: still.length, after, states, debugged: await debugged(id) }));
     const look = await call("admin.screenshot", { tabId: (await call("admin.tabs")).result.tabs.find((t) => t.active)?.tabId });
     check("a look while stopped, without the debugger", look.ok && look.result.data.length > 1000 && !(await debugged(id)), JSON.stringify(look).slice(0, 200));
+    // the user switches to a tab of their own (and back) just as the picture is taken: no picture of it
+    const shown = (await call("admin.tabs")).result.tabs.find((t) => t.active).tabId;
+    await sw.evaluate(async (id) => {
+      const { windowId } = await chrome.tabs.get(id);
+      const real = chrome.tabs.captureVisibleTab;
+      chrome.tabs.captureVisibleTab = async (...a) => {
+        const own = await chrome.tabs.create({ windowId, url: "http://127.0.0.1:8711/?my-own", active: true });
+        while ((await chrome.tabs.get(own.id)).status !== "complete") await new Promise((r) => setTimeout(r, 50));
+        const pic = await real.apply(chrome.tabs, a);
+        await chrome.tabs.update(id, { active: true });
+        await chrome.tabs.remove(own.id);
+        chrome.tabs.captureVisibleTab = real;
+        return pic;
+      };
+    }, shown);
+    const peeked = await call("admin.screenshot", { tabId: shown });
+    check("a look never returns the user's own tab", !peeked.ok && /behind another/.test(peeked.error), JSON.stringify(peeked).slice(0, 200));
     // a new connection (Kiki or Chrome restarted) says it is still stopped
     await sw.evaluate(() => chrome.storage.local.set({ server: `ws://127.0.0.1:8712/ext?${Date.now()}` }));
     const told = await until0(() => helloMsg.stopped === true);
