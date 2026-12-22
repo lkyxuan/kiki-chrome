@@ -392,6 +392,12 @@ function waitLoaded(tabId, ms = 30_000) {
 const attached = new Map(); // tabId -> idle timer
 
 async function cdp(goOn, tabId, method, params = {}) {
+  await ready(goOn, tabId);
+  return chrome.debugger.sendCommand({ tabId }, method, params);
+}
+
+/** The debugger is on this tab, and stays for another while. */
+async function ready(goOn, tabId) {
   goOn();
   if (!attached.has(tabId)) {
     await chrome.debugger.attach({ tabId }, "1.3");
@@ -403,7 +409,6 @@ async function cdp(goOn, tabId, method, params = {}) {
   }
   clearTimeout(attached.get(tabId));
   attached.set(tabId, setTimeout(() => detach(tabId), DEBUGGER_IDLE_MS));
-  return chrome.debugger.sendCommand({ tabId }, method, params);
 }
 
 function detach(tabId) {
@@ -448,9 +453,13 @@ const mouseAt = new Map(); // tabId -> { x, y }
 /** Glide the mouse to `to` along a curved path, like a hand would. */
 async function moveMouse(goOn, tabId, to, view) {
   const from = mouseAt.get(tabId) || { x: between(0, view?.vw || 800), y: between(0, view?.vh || 600) };
+  await ready(goOn, tabId);
   for (const pt of mousePath(from, to)) {
     if (pt.wait) await sleep(pt.wait);
-    await cdp(goOn, tabId, "Input.dispatchMouseEvent", { type: "mouseMoved", x: pt.x, y: pt.y });
+    goOn();
+    // Not waiting for each: a page behind another tab answers only when Chrome next paints it, about once a second,
+    // so a glide took ten. They stay in order, and the press that follows is waited for.
+    chrome.debugger.sendCommand({ tabId }, "Input.dispatchMouseEvent", { type: "mouseMoved", x: pt.x, y: pt.y }).catch(() => {});
   }
   mouseAt.set(tabId, { x: to.x, y: to.y });
 }
