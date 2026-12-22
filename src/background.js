@@ -79,6 +79,7 @@ async function runCall(action, params) {
   } finally {
     onStop.delete(tell);
     if (tabId !== undefined) {
+      lastUsed.set(tabId, Date.now()); // a long one was still using it until now
       if (running.get(tabId) > 1) running.set(tabId, running.get(tabId) - 1);
       else running.delete(tabId);
     }
@@ -326,11 +327,13 @@ chrome.tabs.onCreated.addListener((tab) => {
 });
 
 chrome.tabs.onRemoved.addListener((tabId) => {
+  // taken now: by the time the queue gets here, the action that lost its tab has ended and is no longer running
+  const was = { byKiki: closing.delete(tabId), running: running.get(tabId) || 0, lastUsed: lastUsed.get(tabId) };
+  lastUsed.delete(tabId);
   // the tabs it opened keep their whole path, so dropping this one loses nothing
   spawnQueue(async () => {
     const all = await spawned();
-    if (closeMeansStop({ byKiki: closing.delete(tabId), running: running.get(tabId) || 0, lastUsed: lastUsed.get(tabId), path: all[tabId] })) await setStopped(true);
-    lastUsed.delete(tabId);
+    if (closeMeansStop({ ...was, path: all[tabId] })) await setStopped(true);
     if (!(String(tabId) in all)) return;
     delete all[tabId];
     await chrome.storage.session.set({ spawned: all });
