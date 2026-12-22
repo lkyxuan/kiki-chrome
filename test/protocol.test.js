@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { ACTIONS, MAX_OPENER_DEPTH, backoff, closeMeansStop, openerPath, hello, keyEvent, looksLikePublish, newInstallId, parseCall, validName } from "../src/protocol.js";
+import { ACTIONS, MAX_OPENER_DEPTH, backoff, closeMeansStop, openerPath, hello, isNewTabPage, keyEvent, looksLikePublish, newInstallId, parseCall, validName } from "../src/protocol.js";
 
 test("browser names: letters in any script, digits, - and _", () => {
   assert.ok(validName("推特-品牌号"));
@@ -176,4 +176,9 @@ test("openerPath: nearest opener first, kept when a middle page is gone", () => 
   assert.deepEqual(openerPath(7, { 7: [5, 3] }), [7, 5, 3]);
   const deep = Object.fromEntries([...Array(30).keys()].map((i) => [i + 1, [...Array(i + 1).keys()].reverse()]));
   assert.equal(openerPath(30, deep).length, MAX_OPENER_DEPTH);
+});
+
+test("the browser's own new-tab page, not a site named like it", () => {
+  for (const url of ["chrome://newtab/", "chrome://new-tab-page/", "edge://newtab/"]) assert.equal(isNewTabPage(url), true, url);
+  for (const url of ["https://newtab.example.com/login", "https://newtab/", "http://newtab/", "about:blank", "", undefined]) assert.equal(isNewTabPage(url), false, String(url));
 });
