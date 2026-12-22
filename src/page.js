@@ -96,7 +96,13 @@ export function snapshotPage(maxText) {
     // a floating label or placeholder drawn over its own box passes the click on, or sits right next to it in the same field
     if (el.labels && [...el.labels].some((l) => l.contains(top))) return false;
     const field = up(el);
-    return !(field?.contains?.(top) && field.getBoundingClientRect().height < r.height + 40);
+    if (!field?.contains?.(top)) return true;
+    // everything from the hit up to the shared parent has to fit on the box: a pop-up or its backdrop is bigger
+    for (let e = top; e && e !== field; e = up(e)) {
+      const d = e.getBoundingClientRect();
+      if (d.left < r.left - 20 || d.right > r.right + 20 || d.top < r.top - 20 || d.bottom > r.bottom + 20) return true;
+    }
+    return false;
   };
   let focus = document.activeElement;
   while (focus?.shadowRoot?.activeElement) focus = focus.shadowRoot.activeElement;

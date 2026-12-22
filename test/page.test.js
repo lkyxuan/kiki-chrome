@@ -192,6 +192,14 @@ test("snapshot: a floating label or placeholder over its own box is not a cover;
   );
 });
 
+test("snapshot: a backdrop or pop-up right next to a box under the same short parent still covers it", async (t) => {
+  for (const pop of [`<div style="position:fixed;inset:0"></div>`, `<div style="position:fixed;top:0;left:0;width:500px;height:300px"><p style="position:absolute;margin:0;top:12px;left:20px;width:80px;height:20px">Hi</p></div>`])
+    await withPage(t, `<body style="margin:0"><input aria-label="Name" style="display:block;width:120px;height:40px">${pop}</body>`, async (p) => {
+      const r = await p.evaluate(`(${page.snapshotPage.toString()})(500)`);
+      assert.deepEqual(r.elements.map((e) => [e.name, !!e.covered]), [["Name", true]]);
+    });
+});
+
 test("cursorCheck: stops when the cursor leaves the box, lets a swapped box and a code field go on", async (t) => {
   const check = (p, ...a) => p.evaluate(`(${page.cursorCheck.toString()})(${a.map((x) => JSON.stringify(x)).join(",")})`);
   await withPage(t, POPUP + `<button id="out">Messages</button><input id="c1" maxlength="1"><input id="c2" maxlength="1">`, async (p) => {
