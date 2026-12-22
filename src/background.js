@@ -56,24 +56,26 @@ async function setStopped(on) {
   showBadge((await chrome.storage.session.get("status")).status?.state);
 }
 
-/** Every step of an action goes through here first, so one that is half-way ends at its next step. */
-function goOn() {
-  if (stopped) throw new Error(STOPPED);
-}
-
-/** Runs one call; the moment the user stops Kiki it answers "stopped", without waiting for a page load or a pause. */
+/**
+ * Runs one call; the moment the user stops Kiki it answers "stopped", without waiting for a page load or a pause.
+ * What it was doing gets `goOn` and asks it before every step that touches the browser: once stopped, that call is
+ * over for good, so pressing Continue lets new calls in but never brings back one that already answered "stopped".
+ */
 async function runCall(action, params) {
   await stopLoaded;
-  if (action.startsWith("admin.")) return run(action, params);
-  goOn();
-  let tell;
-  const told = new Promise((_, no) => onStop.add((tell = () => no(new Error(STOPPED)))));
+  if (action.startsWith("admin.")) return run(action, params, () => {});
+  if (stopped) throw new Error(STOPPED);
+  let over = false, tell;
+  const goOn = () => {
+    if (over) throw new Error(STOPPED);
+  };
+  const told = new Promise((_, no) => onStop.add((tell = () => ((over = true), no(new Error(STOPPED))))));
   const tabId = ACTIONS[action].tab ? params.tabId : undefined;
   if (tabId !== undefined) running.set(tabId, (running.get(tabId) || 0) + 1);
   try {
-    return await Promise.race([run(action, params), told]);
+    return await Promise.race([run(action, params, goOn), told]);
   } catch (e) {
-    throw stopped ? new Error(STOPPED) : e; // "Debugger is not attached" and the like: the stop is the reason
+    throw over ? new Error(STOPPED) : e; // "Debugger is not attached" and the like: the stop is the reason
   } finally {
     onStop.delete(tell);
     if (tabId !== undefined) {
@@ -353,11 +355,11 @@ function waitLoaded(tabId, ms = 30_000) {
 
 const attached = new Map(); // tabId -> idle timer
 
-async function cdp(tabId, method, params = {}) {
+async function cdp(goOn, tabId, method, params = {}) {
   goOn();
   if (!attached.has(tabId)) {
     await chrome.debugger.attach({ tabId }, "1.3");
-    attached.set(tabId, null);
+    attached.set(tabId, setTimeout(() => detach(tabId), DEBUGGER_IDLE_MS));
     if (stopped) detach(tabId); // stopped while it was attaching
     goOn();
     // Kiki's windows sit behind the user's: let the page behave as if it had focus (focus events, :focus, hasFocus)
@@ -381,21 +383,21 @@ chrome.debugger.onDetach.addListener((src, reason) => {
   attached.delete(src.tabId);
 });
 
-async function inPage(tabId, func, ...args) {
+async function inPage(goOn, tabId, func, ...args) {
   if (func !== unmarkRef) goOn(); // taking our mark off the page again is always fine
   const [res] = await chrome.scripting.executeScript({ target: { tabId }, func, args });
   return res?.result;
 }
 
-async function point(tabId, ref) {
-  const p = await inPage(tabId, locate, ref);
+async function point(goOn, tabId, ref) {
+  const p = await inPage(goOn, tabId, locate, ref);
   if (!p || p.error) throw new Error(p?.error || `no element ${ref}`);
   return p;
 }
 
 /** A spot on the screenshot (viewport CSS pixels, see screenshot) and what is there. */
-async function spot(tabId, x, y) {
-  const p = await inPage(tabId, pointInfo, Number(x), Number(y));
+async function spot(goOn, tabId, x, y) {
+  const p = await inPage(goOn, tabId, pointInfo, Number(x), Number(y));
   if (!p || p.error) throw new Error(p?.error || `nothing at ${x},${y}`);
   if (x > p.vw || y > p.vh) throw new Error(`${x},${y} is outside the window (${p.vw}×${p.vh}); take a new screenshot`);
   return p;
@@ -408,24 +410,24 @@ const between = (lo, hi) => lo + Math.round(Math.random() * (hi - lo));
 const mouseAt = new Map(); // tabId -> { x, y }
 
 /** Glide the mouse to `to` along a curved path, like a hand would. */
-async function moveMouse(tabId, to, view) {
+async function moveMouse(goOn, tabId, to, view) {
   const from = mouseAt.get(tabId) || { x: between(0, view?.vw || 800), y: between(0, view?.vh || 600) };
   for (const pt of mousePath(from, to)) {
     if (pt.wait) await sleep(pt.wait);
-    await cdp(tabId, "Input.dispatchMouseEvent", { type: "mouseMoved", x: pt.x, y: pt.y });
+    await cdp(goOn, tabId, "Input.dispatchMouseEvent", { type: "mouseMoved", x: pt.x, y: pt.y });
   }
   mouseAt.set(tabId, { x: to.x, y: to.y });
 }
 
 /** Move to a slightly random spot inside the element, pause, press, hold briefly, release. */
-async function mouseClick(tabId, box) {
+async function mouseClick(goOn, tabId, box) {
   const { x, y } = clickPoint(box);
-  await moveMouse(tabId, { x, y }, box);
+  await moveMouse(goOn, tabId, { x, y }, box);
   await sleep(between(40, 120));
   await keepFront(tabId, async () => {
-    await cdp(tabId, "Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", buttons: 1, clickCount: 1 });
+    await cdp(goOn, tabId, "Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", buttons: 1, clickCount: 1 });
     await sleep(between(50, 130));
-    await cdp(tabId, "Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", buttons: 0, clickCount: 1 });
+    await cdp(goOn, tabId, "Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", buttons: 0, clickCount: 1 });
   });
 }
 
@@ -484,30 +486,30 @@ function focusedBoxKind() {
  * the caret stays behind, so later text lands mid-post); a textarea gets "\n" inserted. Never a bare Enter, which can
  * submit or post (posting goes through Kiki's approval).
  */
-async function typeText(tabId, text) {
+async function typeText(goOn, tabId, text) {
   const plan = typingPlan(text);
-  const kind = plan.some((s) => s.kind === "newline") ? await inPage(tabId, focusedBoxKind).catch(() => "text") : "text";
+  const kind = plan.some((s) => s.kind === "newline") ? await inPage(goOn, tabId, focusedBoxKind).catch(() => "text") : "text";
   for (const step of plan) {
     if (step.wait) await sleep(step.wait);
     if (step.kind === "newline") {
       if (kind !== "rich") {
-        await cdp(tabId, "Input.insertText", { text: "\n" });
+        await cdp(goOn, tabId, "Input.insertText", { text: "\n" });
         continue;
       }
       const ev = keyEvent("shift+Enter");
-      await cdp(tabId, "Input.dispatchKeyEvent", { type: "keyDown", ...ev });
+      await cdp(goOn, tabId, "Input.dispatchKeyEvent", { type: "keyDown", ...ev });
       await sleep(step.hold);
-      await cdp(tabId, "Input.dispatchKeyEvent", { type: "keyUp", ...ev, text: undefined });
+      await cdp(goOn, tabId, "Input.dispatchKeyEvent", { type: "keyUp", ...ev, text: undefined });
       continue;
     }
     if (step.kind === "insert") {
-      await cdp(tabId, "Input.insertText", { text: step.text });
+      await cdp(goOn, tabId, "Input.insertText", { text: step.text });
       continue;
     }
     const ev = charKeyEvent(step.ch);
-    await cdp(tabId, "Input.dispatchKeyEvent", { type: "keyDown", ...ev });
+    await cdp(goOn, tabId, "Input.dispatchKeyEvent", { type: "keyDown", ...ev });
     await sleep(step.hold); // key held down briefly (counted in typingPlan's budget)
-    await cdp(tabId, "Input.dispatchKeyEvent", { type: "keyUp", ...ev, text: undefined, unmodifiedText: undefined });
+    await cdp(goOn, tabId, "Input.dispatchKeyEvent", { type: "keyUp", ...ev, text: undefined, unmodifiedText: undefined });
   }
 }
 
@@ -540,13 +542,14 @@ async function kikiWindow() {
 const SHOWN_FOR = new Set(["click", "type", "key", "scroll", "upload", "screenshot"]);
 
 /** Show a Kiki tab inside the Kiki window (switching that window's tab, never focusing the window). */
-async function show(tab) {
+async function show(goOn, tab) {
   if (tab.active) return;
   const { kikiWindow: id } = await chrome.storage.session.get("kikiWindow");
   if (tab.windowId !== id) return;
   // a tab of the user's in there (opened there or dragged in) may be the one they are looking at: leave it shown
   const [groups, known] = [await ourGroups(), await spawned()];
   const win = await chrome.windows.get(id, { populate: true }).catch(() => null);
+  goOn();
   if (win?.tabs.every((t) => isOurs(t, groups, known))) await chrome.tabs.update(tab.id, { active: true }).catch(() => {});
 }
 
@@ -565,7 +568,7 @@ function touch(tabId) {
  * Old pages stay open (the user goes back to them); only when opening one takes Kiki past MAX_TABS do the tabs unused
  * longest close, oldest first. One used in the last KEEP_RECENT_MS stays even then: another task may be mid-way in it.
  */
-async function makeRoom(keep) {
+async function makeRoom(goOn, keep) {
   const [groups, known] = [await ourGroups(), await spawned()];
   const ours = (await chrome.tabs.query({})).filter((t) => isOurs(t, groups, known));
   let over = ours.length - MAX_TABS;
@@ -579,6 +582,7 @@ async function makeRoom(keep) {
       if (over <= 0) break;
       ({ used = {} } = await chrome.storage.session.get("used"));
       if (!stale(used, t)) continue;
+      goOn();
       await closeTab(t.id).catch(() => {});
       over--;
     }
@@ -596,11 +600,11 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 
 // ---------- actions ----------
 
-async function run(action, p) {
+async function run(action, p, goOn) {
   if (ACTIONS[action].tab) {
     const tab = await ownTab(p.tabId);
     if (!action.startsWith("admin.")) await touch(tab.id);
-    if (SHOWN_FOR.has(action)) await show(tab);
+    if (SHOWN_FOR.has(action)) await show(goOn, tab);
   }
   switch (action) {
     case "admin.stop":
@@ -654,7 +658,7 @@ async function run(action, p) {
         return tab;
       });
       await touch(tab.id);
-      await makeRoom(tab.id);
+      await makeRoom(goOn, tab.id);
       goOn();
       await chrome.tabs.update(tab.id, { url: p.url });
       await sleep(300);
@@ -663,6 +667,7 @@ async function run(action, p) {
       return { tabId: t.id, url: t.url, title: t.title };
     }
     case "navigate": {
+      goOn();
       await chrome.tabs.update(p.tabId, { url: p.url });
       await sleep(300);
       await waitLoaded(p.tabId);
@@ -670,62 +675,63 @@ async function run(action, p) {
       return { url: t.url, title: t.title };
     }
     case "close":
+      goOn();
       await closeTab(p.tabId);
       return { closed: p.tabId };
     case "snapshot":
-      return inPage(p.tabId, snapshotPage, Number(p.maxText) || 6000);
+      return inPage(goOn, p.tabId, snapshotPage, Number(p.maxText) || 6000);
     case "find": {
       // a button the list missed (drawn with a plain <div>, deep in a web component): find it by the words on it
-      const r = await inPage(p.tabId, findText, String(p.text));
+      const r = await inPage(goOn, p.tabId, findText, String(p.text));
       if (!r || r.error) throw new Error(r?.error || `nothing on the page says "${p.text}"`);
       return r;
     }
     case "describe": {
       if (p.ref === undefined) {
-        const { name, tag, type } = await spot(p.tabId, p.x, p.y);
+        const { name, tag, type } = await spot(goOn, p.tabId, p.x, p.y);
         return { x: p.x, y: p.y, name, tag, type };
       }
-      const { name, tag, type } = await point(p.tabId, p.ref);
+      const { name, tag, type } = await point(goOn, p.tabId, p.ref);
       return { ref: p.ref, name, tag, type };
     }
     case "click": {
       if (p.ref === undefined) {
         // a button seen on the screenshot but missing from the list (canvas, closed web component): press right there
-        const at = await spot(p.tabId, p.x, p.y);
-        await mouseClick(p.tabId, { x: Number(p.x), y: Number(p.y), w: 4, h: 4, vw: at.vw, vh: at.vh });
+        const at = await spot(goOn, p.tabId, p.x, p.y);
+        await mouseClick(goOn, p.tabId, { x: Number(p.x), y: Number(p.y), w: 4, h: 4, vw: at.vw, vh: at.vh });
         return { clicked: [p.x, p.y], name: at.name };
       }
-      const box = await point(p.tabId, p.ref);
-      await mouseClick(p.tabId, box);
+      const box = await point(goOn, p.tabId, p.ref);
+      await mouseClick(goOn, p.tabId, box);
       return { clicked: p.ref, name: box.name };
     }
     case "type": {
       if (p.ref !== undefined) {
-        await mouseClick(p.tabId, await point(p.tabId, p.ref));
+        await mouseClick(goOn, p.tabId, await point(goOn, p.tabId, p.ref));
         await sleep(between(150, 400));
       }
       if (p.clear) {
-        await cdp(p.tabId, "Input.dispatchKeyEvent", { type: "keyDown", ...keyEvent("cmd+a") });
-        await cdp(p.tabId, "Input.dispatchKeyEvent", { type: "keyUp", ...keyEvent("cmd+a") });
-        await cdp(p.tabId, "Input.dispatchKeyEvent", { type: "keyDown", ...keyEvent("Backspace") });
-        await cdp(p.tabId, "Input.dispatchKeyEvent", { type: "keyUp", ...keyEvent("Backspace") });
+        await cdp(goOn, p.tabId, "Input.dispatchKeyEvent", { type: "keyDown", ...keyEvent("cmd+a") });
+        await cdp(goOn, p.tabId, "Input.dispatchKeyEvent", { type: "keyUp", ...keyEvent("cmd+a") });
+        await cdp(goOn, p.tabId, "Input.dispatchKeyEvent", { type: "keyDown", ...keyEvent("Backspace") });
+        await cdp(goOn, p.tabId, "Input.dispatchKeyEvent", { type: "keyUp", ...keyEvent("Backspace") });
       }
-      await typeText(p.tabId, String(p.text));
+      await typeText(goOn, p.tabId, String(p.text));
       return { typed: String(p.text).length };
     }
     case "key": {
       const ev = keyEvent(p.key);
-      await cdp(p.tabId, "Input.dispatchKeyEvent", { type: ev.text ? "keyDown" : "rawKeyDown", ...ev });
-      await cdp(p.tabId, "Input.dispatchKeyEvent", { type: "keyUp", ...ev, text: undefined, commands: undefined });
+      await cdp(goOn, p.tabId, "Input.dispatchKeyEvent", { type: ev.text ? "keyDown" : "rawKeyDown", ...ev });
+      await cdp(goOn, p.tabId, "Input.dispatchKeyEvent", { type: "keyUp", ...ev, text: undefined, commands: undefined });
       return { pressed: p.key };
     }
     case "scroll": {
       let to = mouseAt.get(p.tabId) || { x: between(300, 500), y: between(250, 350) };
-      if (p.ref !== undefined) to = clickPoint(await point(p.tabId, p.ref));
-      await moveMouse(p.tabId, to);
+      if (p.ref !== undefined) to = clickPoint(await point(goOn, p.tabId, p.ref));
+      await moveMouse(goOn, p.tabId, to);
       const { x, y } = to;
       const dy = Number(p.deltaY ?? (p.direction === "up" ? -600 : 600));
-      await cdp(p.tabId, "Input.dispatchMouseEvent", { type: "mouseWheel", x, y, deltaX: 0, deltaY: dy });
+      await cdp(goOn, p.tabId, "Input.dispatchMouseEvent", { type: "mouseWheel", x, y, deltaX: 0, deltaY: dy });
       return { scrolled: dy };
     }
     case "upload": {
@@ -734,29 +740,29 @@ async function run(action, p) {
       const fileAccess = await chrome.extension.isAllowedFileSchemeAccess();
       if (!fileAccess) {
         if (!Array.isArray(p.blobs) || p.blobs.length !== p.files.length) throw new Error("NO_FILE_ACCESS: this Kiki is too old to send files without the extension's \"Allow access to file URLs\" switch; update Kiki, or turn that switch on in chrome://extensions → Kiki → Details");
-        const r = await inPage(p.tabId, putFiles, p.ref, p.blobs);
+        const r = await inPage(goOn, p.tabId, putFiles, p.ref, p.blobs);
         if (!r || r.error) throw new Error(r?.error || "upload failed");
         return { uploaded: r.count };
       }
       // the element gets a random one-off attribute only for the moment the debugger needs to find it
       const attr = `data-k${crypto.randomUUID().slice(0, 8)}`;
-      const marked = await inPage(p.tabId, markRef, p.ref, attr);
+      const marked = await inPage(goOn, p.tabId, markRef, p.ref, attr);
       if (!marked || marked.error) throw new Error(marked?.error || `no element ${p.ref}; take a new snapshot`);
       try {
-        const { result } = await cdp(p.tabId, "Runtime.evaluate", { expression: deepQuery(attr) });
+        const { result } = await cdp(goOn, p.tabId, "Runtime.evaluate", { expression: deepQuery(attr) });
         if (!result?.objectId) throw new Error(`no element ${p.ref}; take a new snapshot`);
-        await cdp(p.tabId, "DOM.setFileInputFiles", { objectId: result.objectId, files: p.files });
+        await cdp(goOn, p.tabId, "DOM.setFileInputFiles", { objectId: result.objectId, files: p.files });
       } finally {
-        await inPage(p.tabId, unmarkRef, attr).catch(() => {});
+        await inPage(goOn, p.tabId, unmarkRef, attr).catch(() => {});
       }
       return { uploaded: p.files.length };
     }
     case "screenshot": {
       // in CSS pixels (not the screen's 2x), so a spot on this picture is the x/y click and describe take
-      const { cssVisualViewport: v } = await cdp(p.tabId, "Page.getLayoutMetrics");
-      const dpr = (await inPage(p.tabId, () => window.devicePixelRatio)) || 1;
+      const { cssVisualViewport: v } = await cdp(goOn, p.tabId, "Page.getLayoutMetrics");
+      const dpr = (await inPage(goOn, p.tabId, () => window.devicePixelRatio)) || 1;
       const width = Math.round(v.clientWidth), height = Math.round(v.clientHeight);
-      const shoot = () => cdp(p.tabId, "Page.captureScreenshot", { format: "jpeg", quality: 70, clip: { x: v.pageX, y: v.pageY, width, height, scale: 1 / dpr } });
+      const shoot = () => cdp(goOn, p.tabId, "Page.captureScreenshot", { format: "jpeg", quality: 70, clip: { x: v.pageX, y: v.pageY, width, height, scale: 1 / dpr } });
       // taken where it is, without bringing it forward; only a tab Chrome isn't painting (a popup's opener left
       // behind it, a minimized window) gets shown in its own window first, never by focusing that window
       let data = await Promise.race([shoot().then((r) => r.data), sleep(SHOT_WAIT_MS).then(() => undefined)]);
@@ -770,7 +776,7 @@ async function run(action, p) {
       return { mime: "image/jpeg", data, width, height };
     }
     case "eval": {
-      const r = await cdp(p.tabId, "Runtime.evaluate", { expression: String(p.expression), returnByValue: true, awaitPromise: true });
+      const r = await cdp(goOn, p.tabId, "Runtime.evaluate", { expression: String(p.expression), returnByValue: true, awaitPromise: true });
       if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text);
       return { value: r.result?.value };
     }

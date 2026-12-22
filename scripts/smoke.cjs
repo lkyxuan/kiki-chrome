@@ -184,6 +184,28 @@ addEventListener("click",e=>{seen.trusted&&=e.isTrusted},true);</script>`;
     await until0(() => helloMsg.stopped === undefined);
     await until0(async () => (await sw.evaluate(() => chrome.storage.session.get("status"))).status?.state === "connected");
   }
+  // Continue lets new calls in, never one that already answered "stopped"; a call that only just started doesn't slip through
+  {
+    const id = opened2.result.tabId;
+    const value = () => sw.evaluate(async (id) => (await chrome.scripting.executeScript({ target: { tabId: id }, func: () => document.getElementById("t").value }))[0].result, id);
+    const input = (await call("snapshot", { tabId: id })).result.elements.find((e) => e.name === "写点什么").ref;
+    const typing = call("type", { tabId: id, ref: input, text: LONG, clear: true });
+    await until0(async () => { const v = await value(); return v.length > 8 && v.length < LONG.length && LONG.startsWith(v); });
+    call("admin.stop", { stopped: true });
+    await call("admin.stop", { stopped: false });
+    const cut = await typing;
+    const at = await value();
+    await new Promise((r) => setTimeout(r, 1500));
+    check("Continue doesn't bring a stopped typing back", isStopped(cut) && (await value()) === at && at.length < LONG.length, JSON.stringify({ at: at.length, now: (await value()).length }));
+    const url = () => sw.evaluate(async (id) => (await chrome.tabs.get(id)).url, id);
+    const url0 = await url(), tabs0 = await tabCount();
+    const late = [call("navigate", { tabId: id, url: "http://127.0.0.1:8711/?late" }), call("close", { tabId: id }), call("open", { url: "http://127.0.0.1:8711/?late" })];
+    call("admin.stop", { stopped: true });
+    await call("admin.stop", { stopped: false });
+    const got = await Promise.all(late);
+    await new Promise((r) => setTimeout(r, 1500));
+    check("calls stopped just as they start change nothing", got.every(isStopped) && (await tabCount()) === tabs0 && (await url()) === url0, JSON.stringify({ got, url: await url().catch(String), tabs: [tabs0, await tabCount()] }));
+  }
   // closing: a login popup that goes away and a tab Kiki closes itself don't stop it; the user closing the tab Kiki works in does
   states.length = 0;
   const opener = (await call("open", { url: "http://127.0.0.1:8711/?opener" })).result.tabId;
