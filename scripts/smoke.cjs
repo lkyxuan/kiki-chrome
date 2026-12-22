@@ -44,24 +44,53 @@ addEventListener("click",e=>{seen.trusted&&=e.isTrusted},true);</script>`;
   const status = await sw.evaluate(() => chrome.storage.session.get("status"));
   console.log("status:", JSON.stringify(status));
 
-  // a "Kiki" group left by 0.1.15 (its id changed in a restart): its page stays Kiki's, the group goes; the user's own groups stay
+  // "Kiki" groups left by 0.1.15 (one whose id changed in a restart, one the user renamed): their pages stay Kiki's, the groups go; the user's own groups stay
   const left = await sw.evaluate(async () => {
     const make = async (title, color) => {
       const { id } = await chrome.tabs.create({ url: "http://127.0.0.1:8711/?left", active: false });
       await chrome.tabGroups.update(await chrome.tabs.group({ tabIds: [id] }), { title, color });
       return id;
     };
-    await chrome.storage.local.set({ groups: [123456] });
-    return { old: await make("Kiki", "orange"), theirs: [await make("工作", "orange"), await make("Kiki", "blue")] };
+    const renamed = await make("发帖", "red");
+    await chrome.storage.local.set({ groups: [123456, (await chrome.tabs.get(renamed)).groupId] });
+    return { old: [renamed, await make("Kiki", "orange")], theirs: [await make("工作", "orange"), await make("Kiki", "blue")] };
   });
   const adopted = (await call("tabs")).result.tabs.map((t) => t.tabId);
   const grouped = (ids) => sw.evaluate(async (ids) => (await Promise.all(ids.map((id) => chrome.tabs.get(id)))).map((t) => t.groupId !== -1), ids);
   const leftOver = await sw.evaluate(() => chrome.storage.local.get(["groups", "group"]));
-  const leftOk0 = JSON.stringify(adopted) === JSON.stringify([left.old]) && !(await grouped([left.old]))[0] && (await grouped(left.theirs)).every(Boolean) && !Object.keys(leftOver).length;
+  const leftOk0 = JSON.stringify(adopted) === JSON.stringify(left.old) && !(await grouped(left.old)).includes(true) && (await grouped(left.theirs)).every(Boolean) && !Object.keys(leftOver).length;
   console.log("an old Kiki group is dissolved, the user's groups stay:", leftOk0 ? "OK" : "FAIL", JSON.stringify({ left, adopted, leftOver }));
   if (!leftOk0) process.exitCode = 1;
-  await call("close", { tabId: left.old });
   await sw.evaluate((ids) => chrome.tabs.remove(ids), left.theirs);
+  // an update of the extension restarts its worker and empties storage.session, with the pages still open: they are still Kiki's.
+  // (played by hand: Playwright loses an extension that really reloads)
+  const page0 = await ctx.newPage();
+  await page0.goto(`chrome-extension://${sw.url().split("/")[2]}/popup.html`);
+  const cdp0 = await ctx.newCDPSession(page0);
+  await cdp0.send("ServiceWorker.enable");
+  const back = new Promise((res) => wss.once("connection", (s) => s.once("message", () => setTimeout(res, 300))));
+  await cdp0.send("ServiceWorker.stopAllWorkers");
+  await page0.evaluate(() => chrome.storage.session.clear());
+  await page0.evaluate(() => chrome.runtime.sendMessage({ type: "reconnect" }));
+  await back;
+  [sw] = ctx.serviceWorkers();
+  await page0.close();
+  const stay = (await call("tabs")).result.tabs.map((t) => t.tabId);
+  const updateOk = JSON.stringify(stay) === JSON.stringify(left.old);
+  console.log("pages stay Kiki's across an extension update:", updateOk ? "OK" : "FAIL", JSON.stringify({ old: left.old, stay }));
+  if (!updateOk) process.exitCode = 1;
+  // the user's own new tab in the Kiki window (Cmd+T): Chrome says a Kiki tab opened it, it is theirs all the same
+  const cmdT = await sw.evaluate(async (id) => {
+    const t = await chrome.tabs.create({ url: "chrome://newtab/", active: false });
+    chrome.tabs.onCreated.dispatch({ ...t, openerTabId: id, url: "", pendingUrl: "chrome://newtab/" }); // as Cmd+T reports it
+    return t.id;
+  }, left.old[0]);
+  await new Promise((r) => setTimeout(r, 500));
+  const cmdTOk = !(await call("tabs")).result.tabs.some((t) => t.tabId === cmdT) && !(await grouped([cmdT]))[0];
+  console.log("a new tab the user opens beside Kiki's stays theirs:", cmdTOk ? "OK" : "FAIL");
+  if (!cmdTOk) process.exitCode = 1;
+  await sw.evaluate((id) => chrome.tabs.remove(id), cmdT);
+  for (const id of left.old) await call("close", { tabId: id });
 
   // the user's own window and tab: open and screenshot must leave them in front
   const mine = await ctx.newPage(); await mine.goto("http://127.0.0.1:8711/?mine"); await mine.bringToFront();

@@ -279,7 +279,25 @@ const poppedAt = new Map(); // windowId -> when a Kiki tab last popped a tab up 
 // "Kiki" behind. A popup whose opener closed itself straight away is still recognised (the opener's entry outlives its tab
 // until the events before its removal are handled).
 async function spawned() {
+  await (restoring ??= restoreSpawned());
   return (await chrome.storage.session.get("spawned")).spawned || {};
+}
+
+async function saveSpawned(all) {
+  await chrome.storage.session.set({ spawned: all });
+  await chrome.storage.local.set({ spawned: all });
+}
+
+/**
+ * Updating or reloading the extension empties storage.session while Kiki's pages stay open: take those still there from
+ * the copy on disk. After a browser restart none of the old ids exist (Chrome starts counting at a random number).
+ */
+let restoring;
+async function restoreSpawned() {
+  if ((await chrome.storage.session.get("spawned")).spawned) return;
+  const { spawned: before = {} } = await chrome.storage.local.get("spawned");
+  const open = new Set((await chrome.tabs.query({})).map((t) => String(t.id)));
+  await saveSpawned(Object.fromEntries(Object.entries(before).filter(([id]) => open.has(id))));
 }
 
 function isOurs(tab, known) {
@@ -303,14 +321,15 @@ async function dissolveOldGroups() {
   const { groups, group } = await chrome.storage.local.get(["groups", "group"]);
   if (groups === undefined && group === undefined) return;
   const ids = new Set([...(groups || []), group]);
-  // a restart gives groups new ids, so also by title and color; with no window open at all query throws: no groups then
-  const old = (await chrome.tabGroups.query({ title: GROUP_TITLE }).catch(() => [])).filter((g) => ids.has(g.id) || g.color === "orange");
+  // by id whatever it is called now; a restart gives groups new ids, so also by title and color.
+  // With no window open at all query throws: no groups then
+  const old = (await chrome.tabGroups.query({}).catch(() => [])).filter((g) => ids.has(g.id) || (g.title === GROUP_TITLE && g.color === "orange"));
   for (const g of old) {
     const tabs = await chrome.tabs.query({ groupId: g.id });
     await spawnQueue(async () => {
       const all = await spawned();
       for (const t of tabs) all[t.id] ??= [];
-      await chrome.storage.session.set({ spawned: all });
+      await saveSpawned(all);
     });
     if (tabs.length) await chrome.tabs.ungroup(tabs.map((t) => t.id));
   }
@@ -322,11 +341,14 @@ async function dissolveOldGroups() {
 // Queued as the events arrive, so a parent is always recorded before the child it opened is checked.
 chrome.tabs.onCreated.addListener((tab) => {
   if (!Number.isInteger(tab.openerTabId)) return;
+  // the user's own new tab in the Kiki window (Cmd+T, or the one Chrome puts in when they close the last): Chrome names
+  // the Kiki tab beside it as its opener, but no page can open this address
+  if (/^[a-z]+:\/\/(newtab|new-tab-page)\b/.test(tab.pendingUrl || tab.url)) return;
   spawnQueue(async () => {
     const all = await spawned();
     if (!(String(tab.openerTabId) in all)) return false;
     all[tab.id] = openerPath(tab.openerTabId, all);
-    await chrome.storage.session.set({ spawned: all });
+    await saveSpawned(all);
     poppedAt.set(tab.windowId, Date.now());
     return true;
   })
@@ -345,7 +367,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
     if (closeMeansStop({ ...was, path: all[tabId] })) await setStopped(true);
     if (!(String(tabId) in all)) return;
     delete all[tabId];
-    await chrome.storage.session.set({ spawned: all });
+    await saveSpawned(all);
   }).catch(() => {});
 });
 
@@ -705,7 +727,7 @@ async function act(action, p, goOn) {
         await spawnQueue(async () => {
           const all = await spawned();
           all[tab.id] = [];
-          await chrome.storage.session.set({ spawned: all });
+          await saveSpawned(all);
         });
         return tab;
       });
