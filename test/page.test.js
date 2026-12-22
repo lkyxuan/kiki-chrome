@@ -225,6 +225,16 @@ test("cursorCheck: stops when the cursor leaves the box, lets a swapped box and 
     await p.evaluate(() => document.activeElement.blur());
     const r = await p.evaluate(`(${page.snapshotPage.toString()})(500)`);
     assert.equal((await check(p, true, r.elements[0].ref)).ok, false);
+    // the click was swallowed and the cursor is still in another box: that one must not be cleared
+    const front = r.elements.find((e) => e.ref !== r.elements[0].ref && e.tag === r.elements[0].tag);
+    await p.evaluate((n) => globalThis.__kikiRefs[n].deref().focus(), front.ref);
+    await check(p, "before", null);
+    assert.equal((await check(p, true, r.elements[0].ref)).ok, false);
+    assert.equal((await check(p, true, front.ref)).ok, true, "it was already in the box we want");
+    // the click opened a search window and put the cursor there: the page's doing, go on
+    await p.focus("#c1");
+    assert.equal((await check(p, true, r.elements[0].ref)).ok, true);
+    await p.evaluate(() => document.activeElement.blur());
     // nothing to judge by at the start: never stops
     assert.equal((await check(p, true, null)).ok, true);
     assert.equal((await check(p, false, null)).ok, true);

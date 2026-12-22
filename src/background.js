@@ -795,6 +795,7 @@ async function act(action, p, goOn) {
       if (p.ref !== undefined) {
         const box = await point(goOn, p.tabId, p.ref);
         showBar(p.tabId, { target: box.name });
+        await inPage(goOn, p.tabId, cursorCheck, "before", null).catch(() => undefined);
         await mouseClick(goOn, p.tabId, box);
         await sleep(between(150, 400));
       }

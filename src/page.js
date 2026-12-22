@@ -262,6 +262,8 @@ export function locate(ref) {
  * clicked), later calls compare. Keys typed after the cursor left a box are the page's shortcuts: they can open another page.
  * Fine: the page swapped the box for a new one and put the cursor there; one-character boxes that hand the cursor on (a code
  * field). Not fine: the cursor is in no box any more, or jumped from an editor or textarea to another box that is not its replacement.
+ * `start` = "before": just remember where the cursor was before the click, so a click that moved nothing is seen as one that failed
+ * (a click that moves it to another box is the page's doing: a search box that opens a search window).
  * A place we can't judge at the start (a frame, a canvas app) is never judged later: { ok: true }.
  */
 export function cursorCheck(start, ref) {
@@ -269,11 +271,17 @@ export function cursorCheck(start, ref) {
   while (el?.shadowRoot?.activeElement) el = el.shadowRoot.activeElement;
   const box = (e) => !!e && (e.isContentEditable || e.tagName === "TEXTAREA" || (e.tagName === "INPUT" && !/^(button|submit|reset|checkbox|radio|file|image|range|color)$/.test(e.type)));
   const said = (e) => (!e || e === document.body ? "" : (e.getAttribute("aria-label") || e.getAttribute("placeholder") || e.getAttribute("title") || (box(e) ? "" : e.innerText) || e.tagName.toLowerCase()).replace(/\s+/g, " ").trim().slice(0, 60));
+  if (start === "before") {
+    globalThis.__kikiBefore = el ? new WeakRef(el) : undefined;
+    return { ok: true };
+  }
   if (start) {
     const want = ref == null ? undefined : globalThis.__kikiRefs?.[Number(ref)]?.deref();
     globalThis.__kikiCursor = box(el) ? new WeakRef(el) : undefined;
     // clicked a box, but the keyboard goes nowhere: something covers it or the page refused the click
     if (box(want) && !box(el) && !/^I?FRAME$/.test(el?.tagName || "")) return { ok: false, now: said(el) };
+    // the click did nothing and the cursor is still in the box it was in before: that box would be cleared and typed into
+    if (box(want) && want.isConnected && el !== want && el === globalThis.__kikiBefore?.deref() && !el.contains(want) && !want.contains(el)) return { ok: false, now: said(el) };
     return { ok: true };
   }
   if (!("__kikiCursor" in globalThis)) return { ok: false, now: "another page" }; // the page was replaced: this world is new
