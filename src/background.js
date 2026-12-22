@@ -2,7 +2,7 @@
 // only inside tabs this extension opened and the tabs those popped up.
 import { ACTIONS, DEBUGGER_IDLE_MS, DEFAULT_SERVER, GROUP_TITLE, HEARTBEAT_MS, KEEP_RECENT_MS, MAX_TABS, SHOT_WAIT_MS, STOPPED, WORKING_MS, backoff, charKeyEvent, clickPoint, closeMeansStop, fail, hello, isNewTabPage, keyEvent, mousePath, ok, newInstallId, openerPath, parseCall, typingPlan, validName } from "./protocol.js";
 import { barAway, drawBar } from "./bar.js";
-import { deepQuery, findText, locate, markRef, pointInfo, putFiles, snapshotPage, unmarkRef } from "./page.js";
+import { cursorCheck, deepQuery, findText, locate, markRef, pointInfo, putFiles, snapshotPage, unmarkRef } from "./page.js";
 
 const VERSION = chrome.runtime.getManifest().version;
 let ws = null;
@@ -530,12 +530,17 @@ function focusedBoxKind() {
  * Line breaks: an editor gets Shift+Enter, its "new line in this box" key (an inserted "\n" is dropped by Lexical and
  * the caret stays behind, so later text lands mid-post); a textarea gets "\n" inserted. Never a bare Enter, which can
  * submit or post (posting goes through Kiki's approval).
+ * Before every key it looks whether the cursor is still in the box (cursorCheck); once it left, not one more key.
  */
 async function typeText(goOn, tabId, text) {
   const plan = typingPlan(text);
   const kind = plan.some((s) => s.kind === "newline") ? await inPage(goOn, tabId, focusedBoxKind).catch(() => "text") : "text";
+  let typed = 0;
   for (const step of plan) {
     if (step.wait) await sleep(step.wait);
+    const at = await inPage(goOn, tabId, cursorCheck, false, null).catch(() => undefined); // a page scripts can't run in: type as before
+    if (at && !at.ok) throw new Error(`stopped typing: the cursor left the box after ${typed} of ${text.length} characters${at.now ? ` (now on "${at.now}")` : ""}; nothing was typed after that. Take a new snapshot, then clear the box and type again`);
+    typed += step.kind === "insert" ? step.text.length : 1;
     if (step.kind === "newline") {
       if (kind !== "rich") {
         await cdp(goOn, tabId, "Input.insertText", { text: "\n" });
@@ -790,9 +795,12 @@ async function act(action, p, goOn) {
       if (p.ref !== undefined) {
         const box = await point(goOn, p.tabId, p.ref);
         showBar(p.tabId, { target: box.name });
+        await inPage(goOn, p.tabId, cursorCheck, "before", null).catch(() => undefined);
         await mouseClick(goOn, p.tabId, box);
         await sleep(between(150, 400));
       }
+      const at = await inPage(goOn, p.tabId, cursorCheck, true, p.ref ?? null).catch(() => undefined);
+      if (at && !at.ok) throw new Error(`typed nothing: clicked box ${p.ref} but the cursor did not go in${at.now ? ` (it is on "${at.now}")` : ""}; something may cover it, take a new snapshot`);
       if (p.clear) {
         await cdp(goOn, p.tabId, "Input.dispatchKeyEvent", { type: "keyDown", ...keyEvent("cmd+a") });
         await cdp(goOn, p.tabId, "Input.dispatchKeyEvent", { type: "keyUp", ...keyEvent("cmd+a") });

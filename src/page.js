@@ -79,6 +79,33 @@ export function snapshotPage(maxText) {
     if (r.width * r.height > area * 0.25) return false;
     return el.tagName.includes("-") || !!nameOf(el); // a plain div needs words on it to be worth listing
   };
+  // Something else lies on top of it (a pop-up, its backdrop), so a click there lands on that instead. Checked at the
+  // centre, where clicks go; off screen it can't be told (a click scrolls it in first), so nothing is said.
+  const covered = (el) => {
+    const r = el.getBoundingClientRect();
+    const x = r.left + r.width / 2, y = r.top + r.height / 2;
+    if (r.width < 1 || r.height < 1 || x < 0 || y < 0 || x >= innerWidth || y >= innerHeight) return false;
+    let top = document.elementFromPoint(x, y);
+    while (top?.shadowRoot) {
+      const inner = top.shadowRoot.elementFromPoint(x, y);
+      if (!inner || inner === top) break;
+      top = inner;
+    }
+    if (!top) return false;
+    for (let e = top; e; e = up(e)) if (e === el) return false;
+    // a floating label or placeholder drawn over its own box passes the click on, or sits right next to it in the same field
+    if (el.labels && [...el.labels].some((l) => l.contains(top))) return false;
+    const field = up(el);
+    if (!field?.contains?.(top)) return true;
+    // everything from the hit up to the shared parent has to fit on the box: a pop-up or its backdrop is bigger
+    for (let e = top; e && e !== field; e = up(e)) {
+      const d = e.getBoundingClientRect();
+      if (d.left < r.left - 20 || d.right > r.right + 20 || d.top < r.top - 20 || d.bottom > r.bottom + 20) return true;
+    }
+    return false;
+  };
+  let focus = document.activeElement;
+  while (focus?.shadowRoot?.activeElement) focus = focus.shadowRoot.activeElement;
   const elements = [];
   let n = 0;
   // one walk in document order, so refs keep the page's reading order; open shadow roots are walked too
@@ -96,6 +123,8 @@ export function snapshotPage(maxText) {
     if (el.disabled || el.getAttribute("aria-disabled") === "true") item.disabled = true;
     if (el.type === "checkbox" || el.type === "radio") item.checked = !!el.checked;
     if (el.type === "file") item.accept = el.accept || "*";
+    else if (covered(el)) item.covered = true;
+    if (el === focus && item.role !== "button" && item.role !== "link") item.focused = true;
     elements.push(item);
   };
   const walk = (root) => {
@@ -106,7 +135,12 @@ export function snapshotPage(maxText) {
       if (el.shadowRoot) walk(el.shadowRoot);
     }
   };
-  walk(document.body || document.documentElement);
+  globalThis.__kikiBar?.through(true); // Kiki's own bar doesn't count as covering anything (see bar.js)
+  try {
+    walk(document.body || document.documentElement);
+  } finally {
+    globalThis.__kikiBar?.through(false);
+  }
   globalThis.__kikiRefs = refs;
   const text = clean(document.body?.innerText, maxText || 6000);
   return { title: document.title, url: location.href, elements, text };
@@ -221,6 +255,43 @@ export function locate(ref) {
     vw: window.innerWidth, vh: window.innerHeight,
     name, tag: el.tagName.toLowerCase(), type: el.type || "",
   };
+}
+
+/**
+ * Is the keyboard still going into the box it started in? `start` remembers the focused box (`ref`: the box that was just
+ * clicked), later calls compare. Keys typed after the cursor left a box are the page's shortcuts: they can open another page.
+ * Fine: the page swapped the box for a new one and put the cursor there; one-character boxes that hand the cursor on (a code
+ * field). Not fine: the cursor is in no box any more, or jumped from an editor or textarea to another box that is not its replacement.
+ * `start` = "before": just remember where the cursor was before the click, so a click that moved nothing is seen as one that failed
+ * (a click that moves it to another box is the page's doing: a search box that opens a search window).
+ * A place we can't judge at the start (a frame, a canvas app) is never judged later: { ok: true }.
+ */
+export function cursorCheck(start, ref) {
+  let el = document.activeElement;
+  while (el?.shadowRoot?.activeElement) el = el.shadowRoot.activeElement;
+  const box = (e) => !!e && (e.isContentEditable || e.tagName === "TEXTAREA" || (e.tagName === "INPUT" && !/^(button|submit|reset|checkbox|radio|file|image|range|color)$/.test(e.type)));
+  const said = (e) => (!e || e === document.body ? "" : (e.getAttribute("aria-label") || e.getAttribute("placeholder") || e.getAttribute("title") || (box(e) ? "" : e.innerText) || e.tagName.toLowerCase()).replace(/\s+/g, " ").trim().slice(0, 60));
+  if (start === "before") {
+    globalThis.__kikiBefore = el ? new WeakRef(el) : undefined;
+    return { ok: true };
+  }
+  if (start) {
+    const want = ref == null ? undefined : globalThis.__kikiRefs?.[Number(ref)]?.deref();
+    globalThis.__kikiCursor = box(el) ? new WeakRef(el) : undefined;
+    // clicked a box, but the keyboard goes nowhere: something covers it or the page refused the click
+    if (box(want) && !box(el) && !/^I?FRAME$/.test(el?.tagName || "")) return { ok: false, now: said(el) };
+    // the click did nothing and the cursor is still in the box it was in before: that box would be cleared and typed into
+    if (box(want) && want.isConnected && el !== want && el === globalThis.__kikiBefore?.deref() && !el.contains(want) && !want.contains(el)) return { ok: false, now: said(el) };
+    return { ok: true };
+  }
+  if (!("__kikiCursor" in globalThis)) return { ok: false, now: "another page" }; // the page was replaced: this world is new
+  if (!globalThis.__kikiCursor) return { ok: true };
+  const from = globalThis.__kikiCursor.deref();
+  if (el === from) return { ok: true };
+  if (!box(el)) return { ok: false, now: said(el) };
+  if (from?.isConnected && (from.isContentEditable || from.tagName === "TEXTAREA") && !from.contains(el) && !el.contains(from)) return { ok: false, now: said(el) };
+  globalThis.__kikiCursor = new WeakRef(el);
+  return { ok: true };
 }
 
 /**
