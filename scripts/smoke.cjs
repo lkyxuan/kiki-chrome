@@ -120,6 +120,13 @@ addEventListener("click",e=>{seen.trusted&&=e.isTrusted},true);</script>`;
   const linesOk = ceText.replace(/\n+$/, "") === "正文内容\n\n第二段，接着想。\nok" && taText === "第一行\n\n第三行 b";
   console.log("line breaks:", lines, linesOk ? "OK" : "FAIL");
   if (!linesOk) process.exitCode = 1;
+  // the page takes the cursor away half-way: typing stops at once, no later key becomes a page shortcut
+  await call("eval", { tabId, expression: "(()=>{const t=document.querySelector('textarea');t.addEventListener('input',()=>{if(t.value.length===5){t.blur();window.keysAtBlur=seen.keys}})})()" });
+  const cut = await call("type", { tabId, ref: ta, text: "abcdefghijklmnopqrstuvwxyz", clear: true });
+  const after = (await call("eval", { tabId, expression: "JSON.stringify([document.querySelector('textarea').value, seen.keys-window.keysAtBlur])" })).result.value;
+  const cutOk = !cut.ok && /after 5 of 26/.test(cut.error) && after === '["abcde",0]';
+  console.log("cursor taken away while typing:", cutOk ? "OK" : "FAIL", JSON.stringify({ cut, after }));
+  if (!cutOk) process.exitCode = 1;
   console.log("click:", JSON.stringify(await call("click", { tabId, ref: btn })));
   const img = path.join(dir, "pic.png"); fs.writeFileSync(img, "x");
   console.log("upload:", JSON.stringify(await call("upload", { tabId, ref: file, files: [img] })));

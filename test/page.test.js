@@ -165,3 +165,63 @@ test("putFiles puts sent bytes on a file input as real files and fires change", 
     assert.match(bad.error, /not a file input/);
   });
 });
+
+const POPUP = `<style>body{margin:0}#home,#pop{padding:20px}[contenteditable]{height:40px;width:300px}</style>
+  <div id="home"><div contenteditable="true" role="textbox" aria-label="Post text" id="behind"></div><button>Post</button></div>
+  <div style="position:fixed;inset:0;background:rgba(0,0,0,.4)"><div id="pop" style="position:absolute;top:200px;left:50px;background:#fff">
+    <div contenteditable="true" role="textbox" aria-label="Post text" id="front"></div><button>Post</button></div></div>`;
+
+test("snapshot says which of two same-named boxes is behind a pop-up and which one has the cursor", async (t) => {
+  await withPage(t, POPUP, async (p) => {
+    await p.focus("#front");
+    const r = await p.evaluate(`(${page.snapshotPage.toString()})(500)`);
+    assert.deepEqual(r.elements.map((e) => [e.name, !!e.covered, !!e.focused]), [["Post text", true, false], ["Post", true, false], ["Post text", false, true], ["Post", false, false]]);
+  });
+});
+
+test("snapshot: a floating label or placeholder over its own box is not a cover; off-screen boxes are not called covered", async (t) => {
+  await withPage(
+    t,
+    `<div style="position:relative;width:300px"><div contenteditable="true" role="textbox" aria-label="Body" style="height:40px"></div><div style="position:absolute;inset:0">What's happening?</div></div>
+     <div style="position:relative;width:300px"><input id="a" style="width:100%;height:40px"><label for="a" style="position:absolute;inset:0">Title</label></div>
+     <div style="height:3000px"></div><textarea aria-label="Far"></textarea>`,
+    async (p) => {
+      const r = await p.evaluate(`(${page.snapshotPage.toString()})(500)`);
+      assert.deepEqual(r.elements.filter((e) => e.covered).map((e) => e.name), []);
+    },
+  );
+});
+
+test("cursorCheck: stops when the cursor leaves the box, lets a swapped box and a code field go on", async (t) => {
+  const check = (p, ...a) => p.evaluate(`(${page.cursorCheck.toString()})(${a.map((x) => JSON.stringify(x)).join(",")})`);
+  await withPage(t, POPUP + `<button id="out">Messages</button><input id="c1" maxlength="1"><input id="c2" maxlength="1">`, async (p) => {
+    await p.focus("#front");
+    assert.deepEqual(await check(p, true, null), { ok: true });
+    assert.deepEqual(await check(p, false, null), { ok: true });
+    await p.evaluate(() => document.activeElement.blur());
+    assert.equal((await check(p, false, null)).ok, false, "in no box: keys would be shortcuts");
+    await p.evaluate(() => document.querySelector("#out").focus());
+    assert.deepEqual(await check(p, false, null), { ok: false, now: "Messages" });
+    await p.focus("#behind");
+    assert.equal((await check(p, false, null)).ok, false, "another editor, ours is still there");
+    // the page swaps the editor for a new one
+    await p.focus("#front");
+    await p.evaluate(() => { const o = document.querySelector("#front"), n = o.cloneNode(); o.replaceWith(n); n.focus(); });
+    assert.equal((await check(p, false, null)).ok, true);
+    // one-character boxes hand the cursor on
+    await p.focus("#c1");
+    await check(p, true, null);
+    await p.focus("#c2");
+    assert.equal((await check(p, false, null)).ok, true);
+    // clicked a box but the cursor went nowhere
+    await p.evaluate(() => document.activeElement.blur());
+    const r = await p.evaluate(`(${page.snapshotPage.toString()})(500)`);
+    assert.equal((await check(p, true, r.elements[0].ref)).ok, false);
+    // nothing to judge by at the start: never stops
+    assert.equal((await check(p, true, null)).ok, true);
+    assert.equal((await check(p, false, null)).ok, true);
+    // a whole new page
+    await p.evaluate(() => { delete globalThis.__kikiCursor; });
+    assert.equal((await check(p, false, null)).ok, false);
+  });
+});

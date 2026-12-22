@@ -249,7 +249,7 @@ export const TYPING_BUDGET_MS = 40_000;
 
 const ASCII_TYPABLE = /^[\x20-\x7e]$/;
 /** What one step costs on top of its pauses: the CDP calls for it (two for a key press). */
-export const STEP_ROUND_TRIP_MS = 10;
+export const STEP_ROUND_TRIP_MS = 15;
 
 /**
  * Split text into keystrokes with pauses. Printable ASCII is typed key by key; other text (Chinese, emoji…)
