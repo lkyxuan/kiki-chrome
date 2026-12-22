@@ -70,19 +70,12 @@ async function runCall(action, params) {
     if (over) throw new Error(STOPPED);
   };
   const told = new Promise((_, no) => onStop.add((tell = () => ((over = true), no(new Error(STOPPED))))));
-  const tabId = ACTIONS[action].tab ? params.tabId : undefined;
-  if (tabId !== undefined) running.set(tabId, (running.get(tabId) || 0) + 1);
   try {
     return await Promise.race([run(action, params, goOn), told]);
   } catch (e) {
     throw over ? new Error(STOPPED) : e; // "Debugger is not attached" and the like: the stop is the reason
   } finally {
     onStop.delete(tell);
-    if (tabId !== undefined) {
-      lastUsed.set(tabId, Date.now()); // a long one was still using it until now
-      if (running.get(tabId) > 1) running.set(tabId, running.get(tabId) - 1);
-      else running.delete(tabId);
-    }
   }
 }
 
@@ -606,9 +599,24 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 async function run(action, p, goOn) {
   if (ACTIONS[action].tab) {
     const tab = await ownTab(p.tabId);
-    if (!action.startsWith("admin.")) await touch(tab.id);
-    if (SHOWN_FOR.has(action)) await show(goOn, tab);
+    if (action.startsWith("admin.")) return act(action, p, goOn);
+    // only now that the tab is known to be Kiki's: a refused call must not make the user's own tab count as in use
+    const id = tab.id;
+    running.set(id, (running.get(id) || 0) + 1);
+    try {
+      await touch(id);
+      if (SHOWN_FOR.has(action)) await show(goOn, tab);
+      return await act(action, p, goOn);
+    } finally {
+      lastUsed.set(id, Date.now()); // a long one was still using it until now
+      if (running.get(id) > 1) running.set(id, running.get(id) - 1);
+      else running.delete(id);
+    }
   }
+  return act(action, p, goOn);
+}
+
+async function act(action, p, goOn) {
   switch (action) {
     case "admin.stop":
       await setStopped(p.stopped === true);

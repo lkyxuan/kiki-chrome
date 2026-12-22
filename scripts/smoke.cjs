@@ -234,6 +234,12 @@ addEventListener("click",e=>{seen.trusted&&=e.isTrusted},true);</script>`;
   const own = (await call("open", { url: "http://127.0.0.1:8711/?own" })).result.tabId;
   await call("close", { tabId: own });
   await new Promise((r) => setTimeout(r, 500));
+  // a tab of the user's own that a call was refused on is still just theirs
+  const theirs = await sw.evaluate(async () => (await chrome.tabs.create({ url: "http://127.0.0.1:8711/?theirs", active: false })).id);
+  const refusedOn = await call("snapshot", { tabId: theirs });
+  await sw.evaluate((id) => chrome.tabs.remove(id), theirs);
+  await new Promise((r) => setTimeout(r, 500));
+  check("closing the user's own tab doesn't stop it", !refusedOn.ok && states.length === 0, JSON.stringify({ refusedOn, states }));
   check("a popup closing and Kiki's own close don't stop it", states.length === 0, JSON.stringify(states));
   await sw.evaluate((id) => chrome.tabs.remove(id), opener);
   await until0(() => states.length > 0);
