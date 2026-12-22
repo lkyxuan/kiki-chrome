@@ -135,5 +135,56 @@
   },
   "hintStopped": {
     "message": "Kiki 在这个浏览器里已停止。你点「继续」之前，它什么都不会做。"
+  },
+  "bar_running": {
+    "message": "运行中"
+  },
+  "bar_stopped": {
+    "message": "已停止"
+  },
+  "bar_stoppedStep": {
+    "message": "已停止操作"
+  },
+  "bar_stoppedNote": {
+    "message": "不会再改动此页面"
+  },
+  "bar_stop": {
+    "message": "停止"
+  },
+  "bar_go": {
+    "message": "继续"
+  },
+  "bar_less": {
+    "message": "收小"
+  },
+  "bar_more": {
+    "message": "展开"
+  },
+  "bar_drag": {
+    "message": "按住拖动可挪开，双击居中"
+  },
+  "bar_open": {
+    "message": "正在打开网页"
+  },
+  "bar_click": {
+    "message": "正在点击"
+  },
+  "bar_type": {
+    "message": "正在输入文字"
+  },
+  "bar_key": {
+    "message": "正在按键"
+  },
+  "bar_scroll": {
+    "message": "正在滚动页面"
+  },
+  "bar_upload": {
+    "message": "正在上传文件"
+  },
+  "bar_look": {
+    "message": "正在查看网页"
+  },
+  "bar_waiting": {
+    "message": "等待下一步"
   }
 }

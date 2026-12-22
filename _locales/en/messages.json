@@ -135,5 +135,56 @@
   },
   "hintStopped": {
     "message": "Kiki is stopped in this browser. It won't do anything here until you press Continue."
+  },
+  "bar_running": {
+    "message": "Running"
+  },
+  "bar_stopped": {
+    "message": "Stopped"
+  },
+  "bar_stoppedStep": {
+    "message": "Kiki has stopped"
+  },
+  "bar_stoppedNote": {
+    "message": "It won't touch this page"
+  },
+  "bar_stop": {
+    "message": "Stop"
+  },
+  "bar_go": {
+    "message": "Continue"
+  },
+  "bar_less": {
+    "message": "Make smaller"
+  },
+  "bar_more": {
+    "message": "Expand"
+  },
+  "bar_drag": {
+    "message": "Drag to move it aside, double-click to center"
+  },
+  "bar_open": {
+    "message": "Opening the page"
+  },
+  "bar_click": {
+    "message": "Clicking"
+  },
+  "bar_type": {
+    "message": "Typing"
+  },
+  "bar_key": {
+    "message": "Pressing a key"
+  },
+  "bar_scroll": {
+    "message": "Scrolling"
+  },
+  "bar_upload": {
+    "message": "Uploading a file"
+  },
+  "bar_look": {
+    "message": "Reading the page"
+  },
+  "bar_waiting": {
+    "message": "Waiting for the next step"
   }
 }

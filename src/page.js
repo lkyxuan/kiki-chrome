@@ -136,7 +136,9 @@ export function findText(words) {
     const r = el.getBoundingClientRect();
     const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
     if (cx < 0 || cy < 0 || cx > innerWidth || cy > innerHeight) return true; // off screen: can't tell, click will scroll it in
+    globalThis.__kikiBar?.through(true); // Kiki's own bar doesn't count as covering it (see bar.js)
     let top = document.elementFromPoint(cx, cy);
+    globalThis.__kikiBar?.through(false);
     while (top?.shadowRoot) {
       const inner = top.shadowRoot.elementFromPoint(cx, cy);
       if (!inner || inner === top) break;
@@ -226,7 +228,9 @@ export function locate(ref) {
  * shadow roots, climbs to the clickable thing, and says what it reads, so Kiki can check "发布" before clicking.
  */
 export function pointInfo(x, y) {
+  globalThis.__kikiBar?.through(true); // what is under Kiki's own bar (see bar.js)
   let el = document.elementFromPoint(x, y);
+  globalThis.__kikiBar?.through(false);
   if (!el) return { error: `nothing at ${Math.round(x)},${Math.round(y)}; take a new screenshot` };
   while (el.shadowRoot) {
     const inner = el.shadowRoot.elementFromPoint(x, y);

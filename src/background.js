@@ -1,6 +1,7 @@
 // Service worker: keeps one WebSocket to Kiki on this Mac and runs the actions Kiki sends,
 // only inside tabs this extension opened (the "Kiki" tab groups) and the tabs those popped up.
-import { ACTIONS, DEBUGGER_IDLE_MS, DEFAULT_SERVER, GROUP_TITLE, HEARTBEAT_MS, KEEP_RECENT_MS, MAX_TABS, SHOT_WAIT_MS, STOPPED, backoff, charKeyEvent, clickPoint, closeMeansStop, fail, hello, keyEvent, mousePath, ok, newInstallId, openerPath, parseCall, typingPlan, validName } from "./protocol.js";
+import { ACTIONS, DEBUGGER_IDLE_MS, DEFAULT_SERVER, GROUP_TITLE, HEARTBEAT_MS, KEEP_RECENT_MS, MAX_TABS, SHOT_WAIT_MS, STOPPED, WORKING_MS, backoff, charKeyEvent, clickPoint, closeMeansStop, fail, hello, keyEvent, mousePath, ok, newInstallId, openerPath, parseCall, typingPlan, validName } from "./protocol.js";
+import { barAway, drawBar } from "./bar.js";
 import { deepQuery, findText, locate, markRef, pointInfo, putFiles, snapshotPage, unmarkRef } from "./page.js";
 
 const VERSION = chrome.runtime.getManifest().version;
@@ -35,7 +36,7 @@ function showBadge(state) {
 
 // The user stopped Kiki in this browser: whatever is running breaks off, and nothing starts again (no debugger, no new
 // tab) until they press Continue. Kept in storage.local, so closing and reopening Chrome doesn't quietly undo it.
-// Four ways to stop: 停止 in the popup, 停 in Kiki, "Cancel" on Chrome's "Kiki started debugging this browser" bar,
+// Five ways to stop: 停止 on the bar in the page, 停止 in the popup, 停 in Kiki, "Cancel" on Chrome's "Kiki started debugging this browser" bar,
 // and closing a tab Kiki is working in.
 let stopped = false;
 const onStop = new Set(); // calls running now: each is told straight away instead of waiting for its next step
@@ -50,6 +51,8 @@ async function setStopped(on) {
   if (on) {
     for (const tell of onStop) tell();
     for (const id of [...attached.keys()]) detach(id);
+  } else {
+    for (const b of bars.values()) Object.assign(b, { step: "waiting", target: "", busy: false });
   }
   if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "state", stopped: on }));
   await chrome.storage.local.set({ stopped: on });
@@ -76,6 +79,42 @@ async function runCall(action, params) {
     throw over ? new Error(STOPPED) : e; // "Debugger is not attached" and the like: the stop is the reason
   } finally {
     onStop.delete(tell);
+  }
+}
+
+// ---------- the bar in the page ----------
+
+// Shown at the top of a page while Kiki works in it, gone WORKING_MS after its last action there (see bar.js).
+const bars = new Map(); // tabId -> { step, target, busy }
+const STEPS = { open: "open", navigate: "open", click: "click", type: "type", key: "key", scroll: "scroll", upload: "upload" }; // the rest only look
+
+/** Never awaited by an action: a page that can't take the bar (still blank, a PDF) must not hold Kiki up. */
+function showBar(tabId, change) {
+  bars.set(tabId, { ...bars.get(tabId), ...change });
+  paintBar(tabId).catch(() => {});
+}
+
+async function paintBar(tabId) {
+  const { bar } = await chrome.storage.local.get("bar"); // how the user left it: small or not, moved aside
+  const b = bars.get(tabId);
+  if (!b) return;
+  const words = Object.fromEntries(["running", "stopped", "stoppedStep", "stoppedNote", "stop", "go", "less", "more", "drag", "open", "click", "type", "key", "scroll", "upload", "look", "waiting"].map((k) => [k, t(`bar_${k}`)]));
+  await chrome.scripting.executeScript({ target: { tabId }, func: drawBar, args: [{ ...b, stopped, mini: !!bar?.mini, dx: bar?.dx || 0, words, idleMs: WORKING_MS }], injectImmediately: true });
+}
+
+// a new page took the bar with it: put it back while Kiki is still at it
+chrome.tabs.onUpdated.addListener((tabId) => {
+  if (bars.has(tabId) && (stopped || bars.get(tabId).busy || Date.now() - (lastUsed.get(tabId) || 0) < WORKING_MS)) paintBar(tabId).catch(() => {});
+});
+
+/** Runs fn with the bar out of the way: always for a screenshot, else when the spot is where the bar may be. */
+async function pastBar(tabId, at, fn) {
+  const move = (on) => chrome.scripting.executeScript({ target: { tabId }, func: barAway, args: [on, at?.y ?? null], injectImmediately: true }).then(([r]) => r?.result === true, () => false);
+  const moved = await move(true);
+  try {
+    return await fn();
+  } finally {
+    if (moved) await move(false);
   }
 }
 
@@ -320,6 +359,7 @@ chrome.tabs.onCreated.addListener((tab) => {
 });
 
 chrome.tabs.onRemoved.addListener((tabId) => {
+  bars.delete(tabId);
   // taken now: by the time the queue gets here, the action that lost its tab has ended and is no longer running
   const was = { byKiki: closing.delete(tabId), running: running.get(tabId) || 0, lastUsed: lastUsed.get(tabId) };
   lastUsed.delete(tabId);
@@ -352,6 +392,12 @@ function waitLoaded(tabId, ms = 30_000) {
 const attached = new Map(); // tabId -> idle timer
 
 async function cdp(goOn, tabId, method, params = {}) {
+  await ready(goOn, tabId);
+  return chrome.debugger.sendCommand({ tabId }, method, params);
+}
+
+/** The debugger is on this tab, and stays for another while. */
+async function ready(goOn, tabId) {
   goOn();
   if (!attached.has(tabId)) {
     await chrome.debugger.attach({ tabId }, "1.3");
@@ -363,7 +409,6 @@ async function cdp(goOn, tabId, method, params = {}) {
   }
   clearTimeout(attached.get(tabId));
   attached.set(tabId, setTimeout(() => detach(tabId), DEBUGGER_IDLE_MS));
-  return chrome.debugger.sendCommand({ tabId }, method, params);
 }
 
 function detach(tabId) {
@@ -408,9 +453,13 @@ const mouseAt = new Map(); // tabId -> { x, y }
 /** Glide the mouse to `to` along a curved path, like a hand would. */
 async function moveMouse(goOn, tabId, to, view) {
   const from = mouseAt.get(tabId) || { x: between(0, view?.vw || 800), y: between(0, view?.vh || 600) };
+  await ready(goOn, tabId);
   for (const pt of mousePath(from, to)) {
     if (pt.wait) await sleep(pt.wait);
-    await cdp(goOn, tabId, "Input.dispatchMouseEvent", { type: "mouseMoved", x: pt.x, y: pt.y });
+    goOn();
+    // Not waiting for each: a page behind another tab answers only when Chrome next paints it, about once a second,
+    // so a glide took ten. They stay in order, and the press that follows is waited for.
+    chrome.debugger.sendCommand({ tabId }, "Input.dispatchMouseEvent", { type: "mouseMoved", x: pt.x, y: pt.y }).catch(() => {});
   }
   mouseAt.set(tabId, { x: to.x, y: to.y });
 }
@@ -418,12 +467,14 @@ async function moveMouse(goOn, tabId, to, view) {
 /** Move to a slightly random spot inside the element, pause, press, hold briefly, release. */
 async function mouseClick(goOn, tabId, box) {
   const { x, y } = clickPoint(box);
-  await moveMouse(goOn, tabId, { x, y }, box);
-  await sleep(between(40, 120));
-  await keepFront(tabId, async () => {
-    await cdp(goOn, tabId, "Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", buttons: 1, clickCount: 1 });
-    await sleep(between(50, 130));
-    await cdp(goOn, tabId, "Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", buttons: 0, clickCount: 1 });
+  await pastBar(tabId, { x, y }, async () => {
+    await moveMouse(goOn, tabId, { x, y }, box);
+    await sleep(between(40, 120));
+    await keepFront(tabId, async () => {
+      await cdp(goOn, tabId, "Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", buttons: 1, clickCount: 1 });
+      await sleep(between(50, 130));
+      await cdp(goOn, tabId, "Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", buttons: 0, clickCount: 1 });
+    });
   });
 }
 
@@ -603,6 +654,8 @@ async function run(action, p, goOn) {
     // only now that the tab is known to be Kiki's: a refused call must not make the user's own tab count as in use
     const id = tab.id;
     running.set(id, (running.get(id) || 0) + 1);
+    if (action === "close") bars.delete(id);
+    else showBar(id, { step: STEPS[action] || "look", target: "", busy: true });
     try {
       await touch(id);
       if (SHOWN_FOR.has(action)) await show(goOn, tab);
@@ -611,6 +664,7 @@ async function run(action, p, goOn) {
       lastUsed.set(id, Date.now()); // a long one was still using it until now
       if (running.get(id) > 1) running.set(id, running.get(id) - 1);
       else running.delete(id);
+      if (bars.has(id)) showBar(id, { busy: running.has(id) });
     }
   }
   return act(action, p, goOn);
@@ -683,11 +737,17 @@ async function act(action, p, goOn) {
       await touch(tab.id);
       await makeRoom(goOn, tab.id);
       goOn();
-      await chrome.tabs.update(tab.id, { url: p.url });
-      await sleep(300);
-      await waitLoaded(tab.id);
-      const t = await chrome.tabs.get(tab.id);
-      return { tabId: t.id, url: t.url, title: t.title };
+      bars.set(tab.id, { step: "open", target: "", busy: true }); // drawn as soon as there is a page (onUpdated)
+      try {
+        await chrome.tabs.update(tab.id, { url: p.url });
+        await sleep(300);
+        await waitLoaded(tab.id);
+        const t = await chrome.tabs.get(tab.id);
+        return { tabId: t.id, url: t.url, title: t.title };
+      } finally {
+        lastUsed.set(tab.id, Date.now());
+        if (bars.has(tab.id)) showBar(tab.id, { busy: running.has(tab.id) });
+      }
     }
     case "navigate": {
       goOn();
@@ -725,12 +785,15 @@ async function act(action, p, goOn) {
         return { clicked: [p.x, p.y], name: at.name };
       }
       const box = await point(goOn, p.tabId, p.ref);
+      showBar(p.tabId, { target: box.name });
       await mouseClick(goOn, p.tabId, box);
       return { clicked: p.ref, name: box.name };
     }
     case "type": {
       if (p.ref !== undefined) {
-        await mouseClick(goOn, p.tabId, await point(goOn, p.tabId, p.ref));
+        const box = await point(goOn, p.tabId, p.ref);
+        showBar(p.tabId, { target: box.name });
+        await mouseClick(goOn, p.tabId, box);
         await sleep(between(150, 400));
       }
       if (p.clear) {
@@ -751,10 +814,12 @@ async function act(action, p, goOn) {
     case "scroll": {
       let to = mouseAt.get(p.tabId) || { x: between(300, 500), y: between(250, 350) };
       if (p.ref !== undefined) to = clickPoint(await point(goOn, p.tabId, p.ref));
-      await moveMouse(goOn, p.tabId, to);
       const { x, y } = to;
       const dy = Number(p.deltaY ?? (p.direction === "up" ? -600 : 600));
-      await cdp(goOn, p.tabId, "Input.dispatchMouseEvent", { type: "mouseWheel", x, y, deltaX: 0, deltaY: dy });
+      await pastBar(p.tabId, to, async () => {
+        await moveMouse(goOn, p.tabId, to);
+        await cdp(goOn, p.tabId, "Input.dispatchMouseEvent", { type: "mouseWheel", x, y, deltaX: 0, deltaY: dy });
+      });
       return { scrolled: dy };
     }
     case "upload": {
@@ -780,24 +845,8 @@ async function act(action, p, goOn) {
       }
       return { uploaded: p.files.length };
     }
-    case "screenshot": {
-      // in CSS pixels (not the screen's 2x), so a spot on this picture is the x/y click and describe take
-      const { cssVisualViewport: v } = await cdp(goOn, p.tabId, "Page.getLayoutMetrics");
-      const dpr = (await inPage(goOn, p.tabId, () => window.devicePixelRatio)) || 1;
-      const width = Math.round(v.clientWidth), height = Math.round(v.clientHeight);
-      const shoot = () => cdp(goOn, p.tabId, "Page.captureScreenshot", { format: "jpeg", quality: 70, clip: { x: v.pageX, y: v.pageY, width, height, scale: 1 / dpr } });
-      // taken where it is, without bringing it forward; only a tab Chrome isn't painting (a popup's opener left
-      // behind it, a minimized window) gets shown in its own window first, never by focusing that window
-      let data = await Promise.race([shoot().then((r) => r.data), sleep(SHOT_WAIT_MS).then(() => undefined)]);
-      if (data === undefined) {
-        goOn();
-        await chrome.tabs.update(p.tabId, { active: true });
-        const win = await chrome.windows.get((await chrome.tabs.get(p.tabId)).windowId);
-        if (win.state === "minimized") await chrome.windows.update(win.id, { state: "normal", focused: false });
-        ({ data } = await shoot());
-      }
-      return { mime: "image/jpeg", data, width, height };
-    }
+    case "screenshot":
+      return pastBar(p.tabId, undefined, () => screenshot(goOn, p));
     case "eval": {
       const r = await cdp(goOn, p.tabId, "Runtime.evaluate", { expression: String(p.expression), returnByValue: true, awaitPromise: true });
       if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text);
@@ -805,6 +854,25 @@ async function act(action, p, goOn) {
     }
   }
   throw new Error(`unknown action: ${action}`);
+}
+
+async function screenshot(goOn, p) {
+  // in CSS pixels (not the screen's 2x), so a spot on this picture is the x/y click and describe take
+  const { cssVisualViewport: v } = await cdp(goOn, p.tabId, "Page.getLayoutMetrics");
+  const dpr = (await inPage(goOn, p.tabId, () => window.devicePixelRatio)) || 1;
+  const width = Math.round(v.clientWidth), height = Math.round(v.clientHeight);
+  const shoot = () => cdp(goOn, p.tabId, "Page.captureScreenshot", { format: "jpeg", quality: 70, clip: { x: v.pageX, y: v.pageY, width, height, scale: 1 / dpr } });
+  // taken where it is, without bringing it forward; only a tab Chrome isn't painting (a popup's opener left
+  // behind it, a minimized window) gets shown in its own window first, never by focusing that window
+  let data = await Promise.race([shoot().then((r) => r.data), sleep(SHOT_WAIT_MS).then(() => undefined)]);
+  if (data === undefined) {
+    goOn();
+    await chrome.tabs.update(p.tabId, { active: true });
+    const win = await chrome.windows.get((await chrome.tabs.get(p.tabId)).windowId);
+    if (win.state === "minimized") await chrome.windows.update(win.id, { state: "normal", focused: false });
+    ({ data } = await shoot());
+  }
+  return { mime: "image/jpeg", data, width, height };
 }
 
 // ---------- lifecycle ----------
