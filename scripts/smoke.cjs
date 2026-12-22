@@ -6,6 +6,7 @@ const http = require("http");
 const fs = require("fs");
 const path = require("path");
 const os = require("os");
+const { spawn } = require("child_process");
 const EXT = path.resolve(__dirname, "..");
 
 const PAGE = `<!doctype html><title>Test page</title>
@@ -238,5 +239,31 @@ addEventListener("click",e=>{seen.trusted&&=e.isTrusted},true);</script>`;
   console.log("removed stays quiet:", removed && quiet2 ? "OK" : "FAIL");
   if (!askOk || !waiting || !popWait || !approveOk || !refused || !quiet || !removed || !quiet2) process.exitCode = 1;
   await ctx2.close(); wss2.close();
+
+  // Chrome running with no window at all (every window closed on a Mac): open makes its own window instead of failing
+  // with "No current window", and tabs is simply empty. Needs a real (non-headless) Chromium.
+  if (process.env.HEADFUL) {
+    const port = 9378;
+    const proc = spawn(chromium.executablePath(), ["--no-sandbox", "--no-first-run", `--remote-debugging-port=${port}`, `--user-data-dir=${fs.mkdtempSync(path.join(os.tmpdir(), "kc-"))}`, `--disable-extensions-except=${EXT}`, `--load-extension=${EXT}`, "--no-startup-window"], { stdio: "ignore" });
+    try {
+      const up = await until(() => fetch(`http://127.0.0.1:${port}/json/version`).then((r) => r.ok, () => false), 15000);
+      if (!up) throw new Error("Chromium without a window did not start");
+      const b = await chromium.connectOverCDP(`http://127.0.0.1:${port}`);
+      const ours = () => b.contexts()[0].serviceWorkers().find((w) => w.url().endsWith("/src/background.js"));
+      await until(() => !!ours());
+      const before = await ours().evaluate(async () => (await chrome.windows.getAll()).length);
+      sock = undefined;
+      await ours().evaluate(() => chrome.storage.local.set({ name: "浏览器1", token: "abc", server: "ws://127.0.0.1:8712/ext" }));
+      await until(() => !!sock);
+      const none = await call("tabs");
+      const made = await call("open", { url: "http://127.0.0.1:8711/?nowindow" });
+      const listed3 = await call("tabs");
+      const noWinOk = before === 0 && none.ok && none.result.tabs.length === 0 && made.ok && listed3.result?.tabs.some((t) => t.tabId === made.result.tabId);
+      console.log("no window open: Kiki makes its own:", noWinOk ? "OK" : "FAIL", JSON.stringify({ before, none, made }));
+      if (!noWinOk) process.exitCode = 1;
+    } finally {
+      proc.kill();
+    }
+  }
   wss.close(); web.close(); process.exit(process.exitCode || 0);
 })().catch((e) => { console.error("FAIL", e); process.exit(1); });

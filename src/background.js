@@ -176,7 +176,12 @@ async function groupsNow() {
   const alive = [];
   for (const id of ids) if (await chrome.tabGroups.get(id).then(() => true, () => false)) alive.push(id);
   if (alive.length < ids.length || !ids.length) {
-    for (const g of await chrome.tabGroups.query({ title: GROUP_TITLE })) if (!alive.includes(g.id)) alive.push(g.id);
+    // with no Chrome window open at all, query throws "No current window" (Chrome 159): no window means no groups, not a failure
+    const titled = await chrome.tabGroups.query({ title: GROUP_TITLE }).catch(async (e) => {
+      if ((await chrome.windows.getAll()).length) throw e;
+      return [];
+    });
+    for (const g of titled) if (!alive.includes(g.id)) alive.push(g.id);
   }
   if (alive.length !== groups.length || group !== undefined || alive.some((id, i) => id !== groups[i])) {
     await chrome.storage.local.set({ groups: alive });
