@@ -107,9 +107,9 @@ chrome.tabs.onUpdated.addListener((tabId) => {
   if (bars.has(tabId) && (stopped || bars.get(tabId).busy || Date.now() - (lastUsed.get(tabId) || 0) < WORKING_MS)) paintBar(tabId).catch(() => {});
 });
 
-/** Runs fn with the bar out of the way: always for a screenshot, else only if it covers the spot. */
+/** Runs fn with the bar out of the way: always for a screenshot, else when the spot is where the bar may be. */
 async function pastBar(tabId, at, fn) {
-  const move = (on) => chrome.scripting.executeScript({ target: { tabId }, func: barAway, args: [on, at?.x ?? null, at?.y ?? null] }).then(([r]) => r?.result === true, () => false);
+  const move = (on) => chrome.scripting.executeScript({ target: { tabId }, func: barAway, args: [on, at?.y ?? null], injectImmediately: true }).then(([r]) => r?.result === true, () => false);
   const moved = await move(true);
   try {
     return await fn();

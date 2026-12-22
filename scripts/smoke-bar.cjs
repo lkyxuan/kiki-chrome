@@ -124,6 +124,15 @@ const PAGE = `<!doctype html><title>Bar</title><style nonce=x>div{display:none!i
   v = await look();
   check("1280 wide: 32 high, inside the window", v.h === 32 && v.x - v.w / 2 >= 0 && v.x + v.w / 2 <= 1280 && !v.wide, v);
   await shot("1280");
+  // not there yet, it slides in again just as Kiki presses something low in the strip where it ends up
+  for (const x of [1280, 1357]) {
+    await page.setViewportSize({ width: 2560, height: 1440 });
+    await sw.evaluate(async (id) => (await chrome.storage.local.remove("bar"), chrome.scripting.executeScript({ target: { tabId: id }, func: () => globalThis.__kikiBar.set({ busy: false, idleMs: 1 }) })), tabId);
+    await sleep(500);
+    const before = await page.evaluate(() => window.clicks), n = states.length;
+    const hit = await call("click", { tabId, x, y: 43 });
+    check(`coming back while Kiki clicks at ${x},43`, hit.ok && (await page.evaluate(() => window.clicks)) === before + 1 && states.length === n, { hit, states });
+  }
   const mine = await ctx.newPage(); await mine.goto("http://127.0.0.1:8716/?mine");
   check("never on the user's own page", (await mine.evaluate(() => document.documentElement.children.length)) === 2);
   check("gone when Kiki is done", await until(async () => !(await look()), 35_000), await look());

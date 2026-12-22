@@ -108,7 +108,7 @@ export function drawBar(o) {
   root.adoptedStyleSheets = [sheet];
   root.append(bar);
 
-  let s = {}, timer, changedAt = 0, away = 0;
+  let s = {}, timer, changedAt = 0;
 
   const alive = () => !!globalThis.chrome?.runtime?.id;
   const remove = () => {
@@ -140,11 +140,13 @@ export function drawBar(o) {
     clearTimeout(timer);
     if (!s.stopped) timer = setTimeout(remove, s.busy ? 180_000 : s.idleMs);
   };
+  const hide = () => (bar.style.visibility = globalThis.__kikiBarAway ? "hidden" : ""); // see barAway
   const set = (o) => {
     if (!!o.stopped !== !!s.stopped) changedAt = Date.now();
     s = { ...s, ...o };
     if (!host.isConnected) document.documentElement.append(host); // a page that rebuilt itself took it off
     draw();
+    hide();
     void bar.offsetWidth; // so that coming in is animated
     bar.classList.remove("gone");
   };
@@ -209,16 +211,7 @@ export function drawBar(o) {
   globalThis.__kikiBar = {
     bar,
     set,
-    /** Hidden for a moment: for Kiki's screenshot, or (with a spot) only if the bar covers what Kiki is about to press. */
-    away(on, x, y) {
-      if (on && x !== undefined) {
-        const r = bar.getBoundingClientRect();
-        if (x < r.left - 4 || x > r.right + 4 || y < r.top - 4 || y > r.bottom + 4) return false;
-      }
-      away = Math.max(0, away + (on ? 1 : -1));
-      bar.style.visibility = away ? "hidden" : "";
-      return true;
-    },
+    hide,
     /** elementFromPoint and the like see what is under the bar. */
     through(on) {
       bar.style.pointerEvents = on ? "none" : "";
@@ -227,7 +220,14 @@ export function drawBar(o) {
   set(o);
 }
 
-/** See `away` in drawBar. False when there is no bar, or it isn't in the way. */
-export function barAway(on, x, y) {
-  return globalThis.__kikiBar?.away(on, x ?? undefined, y ?? undefined) ?? false;
+/**
+ * Kiki's bar out of its own way for a moment (counted, so calls may overlap): for a screenshot, or, given a `y`, when
+ * that is in the strip along the top where the bar lives. The whole strip, not just where the bar is now: before the
+ * press lands it may still be sliding in, get wider, or be drawn for the first time. False when nothing needed doing.
+ */
+export function barAway(on, y) {
+  if (on && y !== null && y > 56) return false;
+  globalThis.__kikiBarAway = Math.max(0, (globalThis.__kikiBarAway || 0) + (on ? 1 : -1));
+  globalThis.__kikiBar?.hide();
+  return true;
 }
