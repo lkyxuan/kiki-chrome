@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { ACTIONS, MAX_OPENER_DEPTH, backoff, openerPath, hello, keyEvent, looksLikePublish, newInstallId, parseCall, validName } from "../src/protocol.js";
+import { ACTIONS, MAX_OPENER_DEPTH, backoff, closeMeansStop, openerPath, hello, keyEvent, looksLikePublish, newInstallId, parseCall, validName } from "../src/protocol.js";
 
 test("browser names: letters in any script, digits, - and _", () => {
   assert.ok(validName("推特-品牌号"));
@@ -31,9 +31,26 @@ test("parseCall rejects what would be unsafe or ambiguous", () => {
 
 test("every action that needs a tab says so", () => {
   for (const [name, spec] of Object.entries(ACTIONS)) {
-    if (name === "tabs" || name === "open") assert.equal(spec.tab, false);
+    if (["tabs", "open", "admin.stop", "admin.tabs"].includes(name)) assert.equal(spec.tab, false);
     else assert.equal(spec.tab, true, name);
   }
+});
+
+test("closing a tab means stop only when Kiki was working in it, didn't close it itself, and no page popped it up", () => {
+  const now = 1_000_000;
+  const tab = { byKiki: false, running: 0, lastUsed: now - 5_000, path: [] };
+  assert.equal(closeMeansStop(tab, now), true);
+  assert.equal(closeMeansStop({ ...tab, path: undefined }, now), true); // a Kiki tab from before Chrome restarted
+  assert.equal(closeMeansStop({ ...tab, lastUsed: now - 60_000 }, now), false); // an old page, not in use
+  assert.equal(closeMeansStop({ ...tab, lastUsed: now - 60_000, running: 1 }, now), true); // one long typing
+  assert.equal(closeMeansStop({ ...tab, lastUsed: undefined }, now), false); // the user's own tab
+  assert.equal(closeMeansStop({ ...tab, byKiki: true }, now), false);
+  assert.equal(closeMeansStop({ ...tab, path: [7] }, now), false); // a login popup closes itself
+});
+
+test("hello says so while stopped, and nothing otherwise", () => {
+  assert.equal(JSON.parse(JSON.stringify(hello({ version: "1", install: "x", stopped: true }))).stopped, true);
+  assert.equal("stopped" in JSON.parse(JSON.stringify(hello({ version: "1", install: "x", stopped: false }))), false);
 });
 
 test("backoff doubles up to 30s", () => {

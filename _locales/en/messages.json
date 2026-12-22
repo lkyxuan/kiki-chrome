@@ -126,5 +126,14 @@
   "detailSep": {
     "message": ": ",
     "description": "Between a status and its reason"
+  },
+  "btnStop": {
+    "message": "Stop Kiki"
+  },
+  "btnContinue": {
+    "message": "Continue"
+  },
+  "hintStopped": {
+    "message": "Kiki is stopped in this browser. It won't do anything here until you press Continue."
   }
 }

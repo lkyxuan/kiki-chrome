@@ -40,7 +40,26 @@ export const ACTIONS = {
   upload: { tab: true, need: ["ref", "files"] },
   screenshot: { tab: true },
   eval: { tab: true, need: ["expression"] },
+  // Kiki's own (never a member's) and the only ones that still work while the user has Kiki stopped
+  "admin.stop": { tab: false, need: ["stopped"] },
+  "admin.tabs": { tab: false },
+  "admin.screenshot": { tab: true },
 };
+
+/** What every other action answers while stopped. Newer Kiki says it in its own words; an older one passes this on as is. */
+export const STOPPED =
+  "STOPPED_BY_USER: the user stopped Kiki in this browser. This step was not finished. Do not retry it, do not open Chrome or another browser to go on, and do not hand it to someone else; tell the user, and wait until they press Continue (Kiki icon in Chrome, or Kiki itself).";
+
+export const WORKING_MS = DEBUGGER_IDLE_MS; // a tab Kiki used this recently is one it is working in
+
+/**
+ * Did closing this tab mean "stop"? Yes when Kiki was working in it and did not close it itself. Not for a page another
+ * page popped up (`path` not empty): login popups close themselves, and Chrome doesn't say who closed a tab.
+ */
+export function closeMeansStop({ byKiki, running, lastUsed, path }, now = Date.now()) {
+  if (byKiki || path?.length) return false;
+  return running > 0 || now - (lastUsed ?? 0) < WORKING_MS;
+}
 
 /** Browser names look like "mac-mini-1" or "工作浏览器": letters (any script), digits, - and _. */
 export const validName = (s) => typeof s === "string" && /^[\p{L}\p{N}_-]{1,40}$/u.test(s) && !(s in Object.prototype); // same as Kiki: no "constructor", "__proto__"…
@@ -84,8 +103,9 @@ export function parseCall(raw) {
  * - `token` + `name`: the pairing code from Kiki → Settings → Browsers (same Mac only).
  * - neither: Kiki answers `pending` and lists this browser under "新浏览器想连上" until you approve it,
  *   then sends `welcome` with a `key`. `install` tells repeat requests from the same install apart.
+ * `stopped`: the user has Kiki stopped in this browser (see setStopped in background.js).
  */
-export const hello = ({ token, name, version, key, install }) => ({ type: "hello", protocol: PROTOCOL_VERSION, token: token || undefined, name: name || undefined, version, key: key || undefined, install });
+export const hello = ({ token, name, version, key, install, stopped }) => ({ type: "hello", protocol: PROTOCOL_VERSION, token: token || undefined, name: name || undefined, version, key: key || undefined, install, stopped: stopped || undefined });
 
 /** Random id for this install, sent while waiting for approval. */
 export const newInstallId = () => {

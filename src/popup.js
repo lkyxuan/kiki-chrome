@@ -15,7 +15,9 @@ let clickedAt = 0; // set when the user clicks 连接; only status written after
 let waitTimer;
 
 async function load() {
-  const s = await chrome.storage.local.get(["name", "token", "server"]);
+  const s = await chrome.storage.local.get(["name", "token", "server", "stopped"]);
+  stopped = s.stopped === true;
+  showStop();
   $("name").value = s.name || "";
   $("token").value = s.token || "";
   $("server").value = s.server || "";
@@ -28,6 +30,15 @@ function button(text, disabled = false) {
   $("save").textContent = text;
   $("save").disabled = disabled;
 }
+
+// Stop / Continue: takes effect at once and stays until the user changes it (see setStopped in background.js)
+let stopped = false;
+function showStop() {
+  $("stop").textContent = t(stopped ? "btnContinue" : "btnStop");
+  $("stop").hidden = false;
+  $("stopHint").hidden = !stopped;
+}
+$("stop").onclick = () => chrome.runtime.sendMessage({ type: "stop", stopped: !stopped });
 
 function show(st) {
   const state = st?.state || "off";
@@ -84,6 +95,10 @@ function say(text) {
 
 chrome.storage.onChanged.addListener((c, area) => {
   if (area === "session" && c.status) show(c.status.newValue);
+  if (area === "local" && c.stopped) {
+    stopped = c.stopped.newValue === true;
+    showStop();
+  }
   // approved in Kiki while this popup is open: show the name Kiki settled on, so saving keeps it
   if (area === "local" && c.name && !nameEdited) $("name").value = c.name.newValue || "";
 });
