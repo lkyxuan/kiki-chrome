@@ -320,3 +320,8 @@ export function charKeyEvent(ch) {
     unmodifiedText: ch,
   };
 }
+
+/** The browser's own new-tab page (chrome://newtab/, edge://newtab/), never a site such as https://newtab.example.com. */
+export function isNewTabPage(url) {
+  return /^(?!https?:)[a-z]+:\/\/(newtab|new-tab-page|new-tab-page-third-party)\/?$/.test(url || "");
+}

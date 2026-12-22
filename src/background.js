@@ -1,6 +1,6 @@
 // Service worker: keeps one WebSocket to Kiki on this Mac and runs the actions Kiki sends,
 // only inside tabs this extension opened and the tabs those popped up.
-import { ACTIONS, DEBUGGER_IDLE_MS, DEFAULT_SERVER, GROUP_TITLE, HEARTBEAT_MS, KEEP_RECENT_MS, MAX_TABS, SHOT_WAIT_MS, STOPPED, WORKING_MS, backoff, charKeyEvent, clickPoint, closeMeansStop, fail, hello, keyEvent, mousePath, ok, newInstallId, openerPath, parseCall, typingPlan, validName } from "./protocol.js";
+import { ACTIONS, DEBUGGER_IDLE_MS, DEFAULT_SERVER, GROUP_TITLE, HEARTBEAT_MS, KEEP_RECENT_MS, MAX_TABS, SHOT_WAIT_MS, STOPPED, WORKING_MS, backoff, charKeyEvent, clickPoint, closeMeansStop, fail, hello, isNewTabPage, keyEvent, mousePath, ok, newInstallId, openerPath, parseCall, typingPlan, validName } from "./protocol.js";
 import { barAway, drawBar } from "./bar.js";
 import { deepQuery, findText, locate, markRef, pointInfo, putFiles, snapshotPage, unmarkRef } from "./page.js";
 
@@ -343,7 +343,7 @@ chrome.tabs.onCreated.addListener((tab) => {
   if (!Number.isInteger(tab.openerTabId)) return;
   // the user's own new tab in the Kiki window (Cmd+T, or the one Chrome puts in when they close the last): Chrome names
   // the Kiki tab beside it as its opener, but no page can open this address
-  if (/^[a-z]+:\/\/(newtab|new-tab-page)\b/.test(tab.pendingUrl || tab.url)) return;
+  if (isNewTabPage(tab.pendingUrl || tab.url)) return;
   spawnQueue(async () => {
     const all = await spawned();
     if (!(String(tab.openerTabId) in all)) return false;
