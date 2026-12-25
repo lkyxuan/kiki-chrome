@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "__MSG_extName__",
   "short_name": "Kiki",
-  "version": "0.1.19",
+  "version": "0.1.20",
   "description": "__MSG_extDesc__",
   "default_locale": "en",
   "minimum_chrome_version": "116",
@@ -10,6 +10,6 @@
   "background": { "service_worker": "src/background.js", "type": "module" },
   "action": { "default_popup": "popup.html", "default_title": "Kiki", "default_icon": { "16": "icons/16.png", "32": "icons/32.png" } },
   "icons": { "16": "icons/16.png", "32": "icons/32.png", "48": "icons/48.png", "128": "icons/128.png" },
-  "permissions": ["debugger", "tabs", "tabGroups", "scripting", "storage", "alarms"],
+  "permissions": ["debugger", "tabs", "webNavigation", "tabGroups", "scripting", "storage", "alarms"],
   "host_permissions": ["<all_urls>"]
 }

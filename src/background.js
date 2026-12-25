@@ -1,6 +1,6 @@
 // Service worker: keeps one WebSocket to Kiki on this Mac and runs the actions Kiki sends,
 // only inside tabs this extension opened and the tabs those popped up.
-import { ACTIONS, CALL_BUDGET_MS, CHALLENGE_MS, CHALLENGE_NOTE, DEBUGGER_IDLE_MS, DEFAULT_SERVER, GROUP_TITLE, HEARTBEAT_MS, KEEP_RECENT_MS, MAX_TABS, SHOT_WAIT_MS, STOPPED, WORKING_MS, backoff, challengeStep, charKeyEvent, clickPoint, closeMeansStop, fail, hello, isNewTabPage, keyEvent, mousePath, ok, newInstallId, openerPath, parseCall, typingPlan, validName } from "./protocol.js";
+import { ACTIONS, CALL_BUDGET_MS, CHALLENGE_MS, CHALLENGE_NOTE, DEBUGGER_IDLE_MS, DEFAULT_SERVER, GROUP_TITLE, HEARTBEAT_MS, KEEP_RECENT_MS, MAX_TABS, SHOT_WAIT_MS, STOPPED, WORKING_MS, backoff, challengeStep, charKeyEvent, clickPoint, closeMeansStop, fail, hello, keyEvent, mousePath, ok, newInstallId, openerPath, parseCall, typingPlan, validName } from "./protocol.js";
 import { barAway, drawBar } from "./bar.js";
 import { challengeBox, cursorCheck, deepQuery, findChallenge, findText, locate, markRef, pointInfo, putFiles, snapshotPage, unmarkRef } from "./page.js";
 
@@ -76,6 +76,8 @@ async function runCall(action, params) {
   try {
     return await Promise.race([run(action, params, goOn), told]);
   } catch (e) {
+    // "Cancel" on Chrome's bar fails the running step, sometimes a moment before Chrome says it was the user (onDetach)
+    if (!over && /detached|not attached/i.test(e?.message)) await sleep(200);
     throw over ? new Error(STOPPED) : e; // "Debugger is not attached" and the like: the stop is the reason
   } finally {
     onStop.delete(tell);
@@ -337,22 +339,22 @@ async function dissolveOldGroups() {
 }
 
 // A Kiki tab popped up a new one (a link with target=_blank, window.open, a login popup): it is a Kiki tab too,
-// and `tabs` tells Kiki which tab it came from. Tabs the user opens themselves have no Kiki opener and stay theirs.
+// and `tabs` tells Kiki which tab it came from. Tabs the user opens themselves stay theirs.
+// Not from the new tab's openerTabId: Chrome also names the tab beside it there when the user opens one (Cmd+T, an address
+// with Alt+Enter, a link from another app while the Kiki window is in front). This event comes only for tabs a page opened.
 // Queued as the events arrive, so a parent is always recorded before the child it opened is checked.
-chrome.tabs.onCreated.addListener((tab) => {
-  if (!Number.isInteger(tab.openerTabId)) return;
-  // the user's own new tab in the Kiki window (Cmd+T, or the one Chrome puts in when they close the last): Chrome names
-  // the Kiki tab beside it as its opener, but no page can open this address
-  if (isNewTabPage(tab.pendingUrl || tab.url)) return;
+chrome.webNavigation.onCreatedNavigationTarget.addListener(({ tabId, sourceTabId }) => {
   spawnQueue(async () => {
     const all = await spawned();
-    if (!(String(tab.openerTabId) in all)) return false;
-    all[tab.id] = openerPath(tab.openerTabId, all);
+    if (!(String(sourceTabId) in all)) return false;
+    // recorded even when it closed itself already: a page it opened first is next in the queue and goes by this entry
+    all[tabId] = openerPath(sourceTabId, all);
     await saveSpawned(all);
-    poppedAt.set(tab.windowId, Date.now());
-    return true;
+    const tab = await chrome.tabs.get(tabId).catch(() => null);
+    if (tab) poppedAt.set(tab.windowId, Date.now());
+    return !!tab;
   })
-    .then((ours) => ours && touch(tab.id))
+    .then((ours) => ours && touch(tabId))
     .catch(() => {});
 });
 
@@ -504,7 +506,7 @@ const POPUP_FOCUS_MS = 3_000;
 
 // Right after a Kiki click, a window a Kiki tab popped up since that click (a login popup) took the focus: give it
 // back to where the user was. Only those windows and only for a moment, so the user's own switches stand, even to
-// a Kiki window. Queued behind spawn records, so the popup's onCreated is counted before we look.
+// a Kiki window. Queued behind spawn records, so the popup is counted before we look.
 chrome.windows.onFocusChanged.addListener((windowId) => {
   const { at, userWindow } = lastPress;
   if (windowId === chrome.windows.WINDOW_ID_NONE || windowId === userWindow || Date.now() - at > POPUP_FOCUS_MS) return;
