@@ -136,6 +136,12 @@
   "hintStopped": {
     "message": "Kiki 在这个浏览器里已停止。你点「继续」之前，它什么都不会做。"
   },
+  "lblPass": {
+    "message": "自动过 Cloudflare 验证"
+  },
+  "hintPass": {
+    "message": "Kiki 打开的网页要求验证真人时，先等它自动通过，不行再点勾选框，最多两次；还不行就叫你来点。有些网站不允许这样做。"
+  },
   "bar_running": {
     "message": "运行中"
   },
@@ -180,6 +186,9 @@
   },
   "bar_upload": {
     "message": "正在上传文件"
+  },
+  "bar_check": {
+    "message": "正在过 Cloudflare 验证"
   },
   "bar_look": {
     "message": "正在查看网页"

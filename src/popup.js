@@ -15,9 +15,10 @@ let clickedAt = 0; // set when the user clicks 连接; only status written after
 let waitTimer;
 
 async function load() {
-  const s = await chrome.storage.local.get(["name", "token", "server", "stopped"]);
+  const s = await chrome.storage.local.get(["name", "token", "server", "stopped", "passChallenge"]);
   stopped = s.stopped === true;
   showStop();
+  $("pass").checked = s.passChallenge === true;
   $("name").value = s.name || "";
   $("token").value = s.token || "";
   $("server").value = s.server || "";
@@ -39,6 +40,9 @@ function showStop() {
   $("stopHint").hidden = !stopped;
 }
 $("stop").onclick = () => chrome.runtime.sendMessage({ type: "stop", stopped: !stopped });
+
+// Get past Cloudflare checks (off by default): counts from the next page on, no reconnect needed
+$("pass").onchange = () => chrome.storage.local.set({ passChallenge: $("pass").checked });
 
 function show(st) {
   const state = st?.state || "off";

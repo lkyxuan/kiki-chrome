@@ -243,3 +243,24 @@ test("cursorCheck: stops when the cursor leaves the box, lets a swapped box and 
     assert.equal((await check(p, false, null)).ok, false);
   });
 });
+
+test("finds Cloudflare's check: the whole page, a box in a form, passed or not, covered; leaves other pages alone", (t) =>
+  withPage(t, "", async (p) => {
+    await p.route("https://challenges.cloudflare.com/**", (r) => r.fulfill({ contentType: "text/html", body: "box" }));
+    const see = async (html) => {
+      await p.setContent(html);
+      return p.evaluate(`(${page.findChallenge.toString()})(false)`);
+    };
+    const frame = (style = "width:300px;height:65px") => `<iframe src="https://challenges.cloudflare.com/x" style="${style}"></iframe>`;
+    const form = (value, more = "") => `<div><div><template shadowrootmode="open">${frame()}</template></div><input type="hidden" name="cf-turnstile-response" value="${value}"></div>${more}`;
+    assert.equal(await see("<p>Just a moment...</p><iframe src='about:blank'></iframe>"), null, "the words alone don't count");
+    assert.equal(await see("<script>window.__CF$cv$params={r:1}</script>"), null, "Cloudflare's script on an ordinary page");
+    assert.equal(await see(frame("width:0;height:0")), null, "an invisible one has nothing to press");
+    assert.deepEqual(await see("<script>window._cf_chl_opt={}</script>"), { kind: "page", passed: false }, "whole page, box not there yet");
+    assert.equal((await see(`<script>window._cf_chl_opt={}</script>${form("token")}`)).passed, false, "over only when the page goes away");
+    const open = await see(form(""));
+    assert.deepEqual([open.kind, open.passed, open.covered], ["widget", false, false]);
+    assert.equal((await see(form("token"))).passed, true);
+    assert.equal((await see(frame())).passed, null, "no answer on the page");
+    assert.equal((await see(form("", '<div style="position:fixed;inset:0"></div>'))).covered, true);
+  }));
