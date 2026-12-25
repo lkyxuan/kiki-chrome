@@ -565,7 +565,7 @@ async function typeText(goOn, tabId, text) {
 
 // ---------- Cloudflare's "verify you are human" ----------
 
-// Off unless the user turns it on in the popup. Kiki leaves the check alone first (it often passes by itself), then presses
+// On unless the user turns it off in the popup. Kiki leaves the check alone first (it often passes by itself), then presses
 // its box like any other click, twice at most; after that the user does it.
 const gaveUp = new Map(); // tabId -> address where it is the user's turn: don't wait and press there again at every look
 chrome.tabs.onRemoved.addListener((tabId) => gaveUp.delete(tabId));
@@ -590,7 +590,7 @@ async function lookAtChallenge(goOn, tabId, bringIn = false) {
 
 /** Gets past a Cloudflare check on this page, if there is one: { challenge } to add to the answer, {} without one. */
 async function passChallenge(goOn, tabId, started = Date.now()) {
-  if ((await chrome.storage.local.get("passChallenge")).passChallenge !== true) return {};
+  if ((await chrome.storage.local.get("passChallenge")).passChallenge === false) return {};
   let seen = await lookAtChallenge(goOn, tabId);
   if (!seen || seen === "busy" || seen.passed) {
     if (seen !== "busy") gaveUp.delete(tabId);
