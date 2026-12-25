@@ -68,28 +68,21 @@ addEventListener("click",e=>{seen.trusted&&=e.isTrusted},true);</script>`;
   await page0.goto(`chrome-extension://${sw.url().split("/")[2]}/popup.html`);
   const cdp0 = await ctx.newCDPSession(page0);
   await cdp0.send("ServiceWorker.enable");
-  const back = new Promise((res) => wss.once("connection", (s) => s.once("message", () => setTimeout(res, 300))));
+  const sock0 = sock;
   await cdp0.send("ServiceWorker.stopAllWorkers");
   await page0.evaluate(() => chrome.storage.session.clear());
   await page0.evaluate(() => chrome.runtime.sendMessage({ type: "reconnect" }));
-  await back;
+  // the worker connects as it starts and again for "reconnect", which may cut the first one off, even before its hello: wait for the one that stays
+  for (let s, since = 0, t = Date.now(); !(s && s !== sock0 && s === sock && s.readyState === 1 && Date.now() - since > 300); await new Promise((r) => setTimeout(r, 50))) {
+    if (s !== sock) [s, since] = [sock, Date.now()];
+    if (Date.now() - t > 10000) throw new Error("no reconnect after the worker stopped");
+  }
   [sw] = ctx.serviceWorkers();
   await page0.close();
   const stay = (await call("tabs")).result.tabs.map((t) => t.tabId);
   const updateOk = JSON.stringify(stay) === JSON.stringify(left.old);
   console.log("pages stay Kiki's across an extension update:", updateOk ? "OK" : "FAIL", JSON.stringify({ old: left.old, stay }));
   if (!updateOk) process.exitCode = 1;
-  // the user's own new tab in the Kiki window (Cmd+T): Chrome says a Kiki tab opened it, it is theirs all the same
-  const cmdT = await sw.evaluate(async (id) => {
-    const t = await chrome.tabs.create({ url: "chrome://newtab/", active: false });
-    chrome.tabs.onCreated.dispatch({ ...t, openerTabId: id, url: "", pendingUrl: "chrome://newtab/" }); // as Cmd+T reports it
-    return t.id;
-  }, left.old[0]);
-  await new Promise((r) => setTimeout(r, 500));
-  const cmdTOk = !(await call("tabs")).result.tabs.some((t) => t.tabId === cmdT) && !(await grouped([cmdT]))[0];
-  console.log("a new tab the user opens beside Kiki's stays theirs:", cmdTOk ? "OK" : "FAIL");
-  if (!cmdTOk) process.exitCode = 1;
-  await sw.evaluate((id) => chrome.tabs.remove(id), cmdT);
   for (const id of left.old) await call("close", { tabId: id });
 
   // the user's own window and tab: open and screenshot must leave them in front
@@ -193,12 +186,24 @@ addEventListener("click",e=>{seen.trusted&&=e.isTrusted},true);</script>`;
   const popSnap = popup && (await call("snapshot", { tabId: popup.tabId }));
   console.log("popup is usable:", popSnap?.ok ? "OK" : "FAIL", popSnap?.ok ? "" : JSON.stringify(popSnap));
   if (!popSnap?.ok) process.exitCode = 1;
-  // a tab we did not open must be refused
-  const other = await ctx.newPage(); await other.goto("http://127.0.0.1:8711/?other");
-  const otherId = await sw.evaluate(async () => (await chrome.tabs.query({ url: "http://127.0.0.1:8711/?other" }))[0].id);
-  const foreign = await call("click", { tabId: otherId, ref: 1 });
-  console.log("foreign tab refused:", !foreign.ok && /is not a Kiki tab/.test(foreign.error) ? "OK" : "FAIL", JSON.stringify(foreign));
-  if (foreign.ok) process.exitCode = 1;
+  // a tab we did not open must be refused, also one the user opens beside a Kiki tab (Cmd+T, an address with Alt+Enter, a
+  // link from another app while the Kiki window is in front): Chrome names the Kiki tab as its opener all the same
+  const cdp = await ctx.browser()?.newBrowserCDPSession() ?? await ctx.newCDPSession(mine);
+  const kikis = (await call("tabs")).result.tabs.map((t) => t.tabId);
+  for (const [url, beside] of [["http://127.0.0.1:8711/?other", false], ["http://127.0.0.1:8711/?beside", true], ["chrome://newtab/", true], ["about:blank", true]]) {
+    const before = await sw.evaluate(async ([w]) => { await chrome.windows.update(w, { focused: true }); return (await chrome.tabs.query({})).map((t) => t.id); }, [beside ? movedWin : front0.win]);
+    await new Promise((r) => setTimeout(r, 300));
+    await cdp.send("Target.createTarget", { url });
+    await new Promise((r) => setTimeout(r, 700));
+    const own = await sw.evaluate(async (before) => (await chrome.tabs.query({})).find((t) => !before.includes(t.id)), before);
+    const setUp = !beside || kikis.includes(own.openerTabId); // else this no longer tests what it says
+    const tries = [await call("snapshot", { tabId: own.id }), await call("click", { tabId: own.id, ref: 1 })];
+    const listedToo = (await call("tabs")).result.tabs.some((t) => t.tabId === own.id);
+    const foreignOk = setUp && !listedToo && tries.every((r) => !r.ok && /is not a Kiki tab/.test(r.error)); // any other error means it was let in
+    console.log(`foreign tab refused (${url}${beside ? ", beside a Kiki tab" : ""}):`, foreignOk ? "OK" : "FAIL", foreignOk ? "" : JSON.stringify({ opener: own.openerTabId, kikis, listedToo, tries }).slice(0, 600));
+    if (!foreignOk) process.exitCode = 1;
+    await sw.evaluate((id) => chrome.tabs.remove(id), own.id);
+  }
   console.log("bad action:", JSON.stringify(await call("rm", {})));
   console.log("close:", JSON.stringify(await call("close", { tabId })));
   // the user stops Kiki: what is running breaks off at once, nothing starts again until Continue
@@ -231,7 +236,8 @@ addEventListener("click",e=>{seen.trusted&&=e.isTrusted},true);</script>`;
     const look = await call("admin.screenshot", { tabId: (await call("admin.tabs")).result.tabs.find((t) => t.active)?.tabId });
     check("a look while stopped, without the debugger", look.ok && look.result.data.length > 1000 && !(await debugged(id)), JSON.stringify(look).slice(0, 200));
     // the user switches to a tab of their own (and back) just as the picture is taken: no picture of it
-    const shown = (await call("admin.tabs")).result.tabs.find((t) => t.active).tabId;
+    // (in a normal window: Chrome puts no second tab into a popup window)
+    const shown = await sw.evaluate(async (ids) => (await chrome.tabs.query({ active: true, windowType: "normal" })).find((t) => ids.includes(t.id)).id, (await call("admin.tabs")).result.tabs.map((t) => t.tabId));
     await sw.evaluate(async (id) => {
       const { windowId } = await chrome.tabs.get(id);
       const real = chrome.tabs.captureVisibleTab;

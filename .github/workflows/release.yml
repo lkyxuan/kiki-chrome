@@ -43,7 +43,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           if gh release view "${{ steps.ver.outputs.tag }}" >/dev/null 2>&1; then echo "done=1" >> "$GITHUB_OUTPUT"; echo "already released"; fi
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
       - run: npm test
+      - run: npm run smoke
       - name: Pack
         id: pack
         run: echo "zip=$(scripts/pack.sh)" >> "$GITHUB_OUTPUT"

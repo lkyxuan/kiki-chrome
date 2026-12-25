@@ -321,11 +321,6 @@ export function charKeyEvent(ch) {
   };
 }
 
-/** The browser's own new-tab page (chrome://newtab/, edge://newtab/), never a site such as https://newtab.example.com. */
-export function isNewTabPage(url) {
-  return /^(?!https?:)[a-z]+:\/\/(newtab|new-tab-page|new-tab-page-third-party)\/?$/.test(url || "");
-}
-
 // ---------- Cloudflare's "verify you are human" ----------
 
 export const CHALLENGE_AUTO_MS = 5_000; // it often passes by itself: leave it alone this long before pressing the box
