@@ -65,7 +65,7 @@ addEventListener("message",(e)=>{if(e.data==="pass"){window.onpass()}else fetch(
   const ctx = await chromium.launchPersistentContext(fs.mkdtempSync(path.join(os.tmpdir(), "kc-")), { headless: !process.env.HEADFUL, channel: "chromium", viewport: null, args: [`--disable-extensions-except=${EXT}`, `--load-extension=${EXT}`, "--lang=zh-CN"] });
   await ctx.route("https://challenges.cloudflare.com/cdn-cgi/x?*", (r) => r.fulfill({ contentType: "text/html", body: FRAME }));
   let [sw] = ctx.serviceWorkers(); if (!sw) sw = await ctx.waitForEvent("serviceworker");
-  await sw.evaluate((o) => chrome.storage.local.set({ name: "check", token: "abc", ...o }), { server: `ws://127.0.0.1:${PORT + 1}/ext`, ...(GROUP === "basic" ? {} : { passChallenge: true }) });
+  await sw.evaluate((o) => chrome.storage.local.set({ name: "check", token: "abc", ...o }), { server: `ws://127.0.0.1:${PORT + 1}/ext`, });
   await connected;
   const base = `http://127.0.0.1:${PORT}`;
   /** Runs one action and says what came of it: its answer, how long it took, the presses the frame saw. */
@@ -74,18 +74,26 @@ addEventListener("message",(e)=>{if(e.data==="pass"){window.onpass()}else fetch(
 
   let r, s;
   if (GROUP === "basic") {
-  r = await run("open", { url: `${base}/page?need=1` });
-  check("off by default: nothing is reported or pressed", r.title === "Just a moment..." && !("challenge" in r) && !hits.length && r.ms < 4000, r);
-  await close(r);
-
-  // the user turns it on in the popup
+  // the user turns it off in the popup, and on again
   const pop = await ctx.newPage();
   await pop.goto(`chrome-extension://${sw.url().split("/")[2]}/popup.html`);
+  await sleep(200);
   const before = await pop.isChecked("#pass");
+  const stored = () => sw.evaluate(async () => (await chrome.storage.local.get("passChallenge")).passChallenge);
+  const untouched = await stored();
+  if (SHOTS) await pop.screenshot({ path: path.join(SHOTS, "popup.png") });
+  await pop.uncheck("#pass");
+  await sleep(200);
+  check("on by default, with a switch in the popup", before && untouched === undefined && (await stored()) === false, { before, untouched });
+  r = await run("open", { url: `${base}/page?need=1` });
+  check("switched off: nothing is reported or pressed", r.title === "Just a moment..." && !("challenge" in r) && !hits.length && r.ms < 4000, r);
+  await close(r);
+  await pop.reload();
+  await sleep(200);
+  const stays = !(await pop.isChecked("#pass"));
   await pop.check("#pass");
   await sleep(200);
-  if (SHOTS) await pop.setViewportSize({ width: 300, height: 480 }), await pop.screenshot({ path: path.join(SHOTS, "popup.png") });
-  check("switch in the popup, off until then", !before && (await sw.evaluate(() => chrome.storage.local.get("passChallenge"))).passChallenge === true);
+  check("stays off until switched on again", stays && (await stored()) === true);
   await pop.close();
 
   r = await run("open", { url: `${base}/page?auto=1500` });

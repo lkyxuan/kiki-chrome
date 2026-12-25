@@ -18,7 +18,7 @@ async function load() {
   const s = await chrome.storage.local.get(["name", "token", "server", "stopped", "passChallenge"]);
   stopped = s.stopped === true;
   showStop();
-  $("pass").checked = s.passChallenge === true;
+  $("pass").checked = s.passChallenge !== false;
   $("name").value = s.name || "";
   $("token").value = s.token || "";
   $("server").value = s.server || "";
@@ -41,7 +41,7 @@ function showStop() {
 }
 $("stop").onclick = () => chrome.runtime.sendMessage({ type: "stop", stopped: !stopped });
 
-// Get past Cloudflare checks (off by default): counts from the next page on, no reconnect needed
+// Get past Cloudflare checks (on by default): counts from the next page on, no reconnect needed
 $("pass").onchange = () => chrome.storage.local.set({ passChallenge: $("pass").checked });
 
 function show(st) {
