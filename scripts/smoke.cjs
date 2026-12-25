@@ -154,6 +154,17 @@ addEventListener("click",e=>{seen.trusted&&=e.isTrusted},true);</script>`;
   const openersOk = listed.openers === true && child?.openerTabId === tabId && popup?.openerTabId === tabId && JSON.stringify(popup?.openerPath) === JSON.stringify([tabId]) && !listed.tabs.some((t) => t.url.endsWith("?mine"));
   console.log("popups reported with their opener:", openersOk ? "OK" : "FAIL");
   if (!openersOk) process.exitCode = 1;
+  // a popup that opens the next page and closes itself at once (a login hand-over): the page it leaves behind is still Kiki's
+  // (looking a tab up is made slow, so the popup is always gone by then)
+  await sw.evaluate(() => { globalThis.realGet = chrome.tabs.get; chrome.tabs.get = async (id) => { await new Promise((r) => setTimeout(r, 200)); return realGet.call(chrome.tabs, id); }; });
+  await call("eval", { tabId, expression: "(()=>{const w=open('about:blank');w.open('/?handed-over');w.close()})()" });
+  let handed;
+  for (let i = 0; i < 40 && !handed; i++) { await new Promise((r) => setTimeout(r, 50)); handed = (await call("tabs")).result.tabs.find((t) => t.url.endsWith("?handed-over")); }
+  await sw.evaluate(() => { chrome.tabs.get = realGet; });
+  const handedOk = handed?.openerPath.length === 2 && handed.openerPath[1] === tabId;
+  console.log("a page opened by a popup that closed itself is Kiki's:", handedOk ? "OK" : "FAIL", JSON.stringify(handed));
+  if (!handedOk) process.exitCode = 1;
+  if (handed) await call("close", { tabId: handed.tabId });
   // Chrome saves every tab group on the bookmarks bar for good, and no extension can delete it there: Kiki makes none
   const inGroups = await grouped(listed.tabs.map((t) => t.tabId));
   const noGroups = inGroups.length >= 4 && !inGroups.includes(true);

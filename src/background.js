@@ -345,12 +345,12 @@ chrome.webNavigation.onCreatedNavigationTarget.addListener(({ tabId, sourceTabId
   spawnQueue(async () => {
     const all = await spawned();
     if (!(String(sourceTabId) in all)) return false;
-    const tab = await chrome.tabs.get(tabId).catch(() => null); // closed again already: nothing to keep
-    if (!tab) return false;
+    // recorded even when it closed itself already: a page it opened first is next in the queue and goes by this entry
     all[tabId] = openerPath(sourceTabId, all);
     await saveSpawned(all);
-    poppedAt.set(tab.windowId, Date.now());
-    return true;
+    const tab = await chrome.tabs.get(tabId).catch(() => null);
+    if (tab) poppedAt.set(tab.windowId, Date.now());
+    return !!tab;
   })
     .then((ours) => ours && touch(tabId))
     .catch(() => {});
