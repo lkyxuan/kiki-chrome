@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { ACTIONS, MAX_OPENER_DEPTH, backoff, closeMeansStop, openerPath, hello, isNewTabPage, keyEvent, looksLikePublish, newInstallId, parseCall, validName } from "../src/protocol.js";
+import { CHALLENGE_AGAIN_MS, CHALLENGE_AUTO_MS, CHALLENGE_PRESSES, challengeStep, ACTIONS, MAX_OPENER_DEPTH, backoff, closeMeansStop, openerPath, hello, isNewTabPage, keyEvent, looksLikePublish, newInstallId, parseCall, validName } from "../src/protocol.js";
 
 test("browser names: letters in any script, digits, - and _", () => {
   assert.ok(validName("推特-品牌号"));
@@ -181,4 +181,26 @@ test("openerPath: nearest opener first, kept when a middle page is gone", () => 
 test("the browser's own new-tab page, not a site named like it", () => {
   for (const url of ["chrome://newtab/", "chrome://new-tab-page/", "edge://newtab/"]) assert.equal(isNewTabPage(url), true, url);
   for (const url of ["https://newtab.example.com/login", "https://newtab/", "http://newtab/", "about:blank", "", undefined]) assert.equal(isNewTabPage(url), false, String(url));
+});
+
+test("a Cloudflare check: wait first, press twice at most, then the user", () => {
+  const box = { x: 1, y: 1, w: 9, h: 9 };
+  const step = (o) => challengeStep({ seen: { kind: "page", passed: false, box }, presses: 0, since: 0, now: CHALLENGE_AUTO_MS, end: 60_000, ...o });
+  assert.equal(step({ now: CHALLENGE_AUTO_MS - 1 }), "wait", "it may pass by itself");
+  assert.equal(step({}), "press");
+  assert.equal(step({ seen: { kind: "page", passed: false } }), "wait", "no box to press yet");
+  assert.equal(step({ presses: 1, now: CHALLENGE_AGAIN_MS - 1 }), "wait", "give the press time");
+  assert.equal(step({ presses: 1, now: CHALLENGE_AGAIN_MS }), "press");
+  assert.equal(step({ presses: CHALLENGE_PRESSES, now: CHALLENGE_AGAIN_MS }), "needs_user");
+  assert.equal(step({ seen: { kind: "widget", passed: false, box, covered: true } }), "needs_user", "something lies over it");
+  assert.equal(step({ seen: { kind: "page", passed: false }, now: 60_000 }), "needs_user", "out of time");
+});
+
+test("a Cloudflare check: how it ended", () => {
+  const step = (o) => challengeStep({ presses: 1, since: 0, now: CHALLENGE_AGAIN_MS, end: 60_000, ...o });
+  assert.equal(step({ seen: { kind: "widget", passed: true } }), "passed");
+  assert.equal(step({ gone: 1 }), "wait", "may be the page between two loads");
+  assert.equal(step({ gone: 2 }), "passed");
+  assert.equal(step({ gone: 0, now: 60_000 }), "needs_user", "a page that never finishes loading");
+  assert.equal(step({ seen: { kind: "widget", passed: null } }), "clicked", "pressed, and the page keeps no answer we can see");
 });

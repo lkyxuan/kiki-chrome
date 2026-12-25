@@ -136,6 +136,12 @@
   "hintStopped": {
     "message": "Kiki is stopped in this browser. It won't do anything here until you press Continue."
   },
+  "lblPass": {
+    "message": "Get past Cloudflare checks"
+  },
+  "hintPass": {
+    "message": "When a page Kiki opened asks to verify you are human, Kiki waits, then presses the box, twice at most. If that doesn't work it asks you. Some sites don't allow this."
+  },
   "bar_running": {
     "message": "Running"
   },
@@ -180,6 +186,9 @@
   },
   "bar_upload": {
     "message": "Uploading a file"
+  },
+  "bar_check": {
+    "message": "Getting past the Cloudflare check"
   },
   "bar_look": {
     "message": "Reading the page"

@@ -364,3 +364,76 @@ export function unmarkRef(attr) {
 /** Expression for the debugger to find the marked element, looking into open shadow roots too. */
 export const deepQuery = (attr) =>
   `(function f(root){const hit=root.querySelector(${JSON.stringify(`[${attr}]`)});if(hit)return hit;for(const el of root.querySelectorAll("*")){if(el.shadowRoot){const x=f(el.shadowRoot);if(x)return x}}return null})(document)`;
+
+/**
+ * Is Cloudflare asking to verify you are human? Its whole-page check ("page"), or its box in a form ("widget").
+ * The box is a frame from challenges.cloudflare.com, usually inside a closed shadow root, which only extensions can look into.
+ * `passed`: true / false for a widget, null when the page doesn't show it. `bringIn`: scroll it into the window first.
+ */
+export function findChallenge(bringIn) {
+  const rootOf = (el) => {
+    try {
+      return globalThis.chrome?.dom?.openOrClosedShadowRoot?.(el) || el.shadowRoot;
+    } catch {
+      return el.shadowRoot; // not an HTML element
+    }
+  };
+  const frames = [];
+  const walk = (root) => {
+    for (const el of root.querySelectorAll("*")) {
+      if (el.tagName === "IFRAME" && el.src.startsWith("https://challenges.cloudflare.com/")) frames.push(el);
+      const inner = rootOf(el);
+      if (inner) walk(inner);
+    }
+  };
+  walk(document);
+  const page = [...document.scripts].some((s) => !s.src && s.text.includes("_cf_chl_opt"));
+  // an invisible widget works by itself; there is nothing to press
+  const shown = frames.filter((f) => {
+    const r = f.getBoundingClientRect();
+    return r.width >= 50 && r.height >= 30 && getComputedStyle(f).visibility !== "hidden";
+  });
+  const passed = (f) => {
+    const host = f.getRootNode().host;
+    const field = (host?.parentElement || f.parentElement)?.querySelector("input[name=cf-turnstile-response], input[id^=cf-chl-widget-][id$=_response]");
+    return field ? !!field.value : null;
+  };
+  const kind = page ? "page" : "widget";
+  const f = page ? shown[0] : shown.find((x) => !passed(x)) || shown[0];
+  if (!f) return page ? { kind, passed: false } : null;
+  if (bringIn) f.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
+  const r = f.getBoundingClientRect();
+  const x = r.left + r.width / 2, y = r.top + r.height / 2;
+  let covered = false;
+  if (x >= 0 && y >= 0 && x < innerWidth && y < innerHeight) {
+    globalThis.__kikiBar?.through(true); // Kiki's own bar doesn't count (see bar.js)
+    let top = document.elementFromPoint(x, y);
+    globalThis.__kikiBar?.through(false);
+    for (let inner; top && top !== f && (inner = rootOf(top)?.elementFromPoint(x, y)) && inner !== top; ) top = inner;
+    covered = top !== f;
+  }
+  // a whole-page check is over when the page goes away, not before
+  return { kind, passed: page ? false : passed(f), covered, src: f.src, x: r.left + f.clientLeft, y: r.top + f.clientTop, vw: innerWidth, vh: innerHeight };
+}
+
+/** Runs in every frame: in Cloudflare's own, where its checkbox is (in that frame's pixels) once there is one to press. */
+export function challengeBox() {
+  if (location.origin !== "https://challenges.cloudflare.com") return null;
+  const find = (root) => {
+    for (const el of root.querySelectorAll("*")) {
+      if (el.matches("input[type=checkbox]")) return el;
+      let inner;
+      try {
+        inner = globalThis.chrome?.dom?.openOrClosedShadowRoot?.(el);
+      } catch {}
+      inner ||= el.shadowRoot;
+      const hit = inner && find(inner);
+      if (hit) return hit;
+    }
+  };
+  const el = find(document);
+  if (!el || el.disabled || el.checked) return null;
+  const r = el.getBoundingClientRect(); // empty while the widget keeps the box hidden (display: none)
+  if (r.width < 4 || r.height < 4 || getComputedStyle(el).visibility === "hidden") return null;
+  return { src: location.href, x: r.left + r.width / 2, y: r.top + r.height / 2, w: r.width, h: r.height };
+}

@@ -325,3 +325,31 @@ export function charKeyEvent(ch) {
 export function isNewTabPage(url) {
   return /^(?!https?:)[a-z]+:\/\/(newtab|new-tab-page|new-tab-page-third-party)\/?$/.test(url || "");
 }
+
+// ---------- Cloudflare's "verify you are human" ----------
+
+export const CHALLENGE_AUTO_MS = 5_000; // it often passes by itself: leave it alone this long before pressing the box
+export const CHALLENGE_AGAIN_MS = 6_000; // after a press, wait this long for the answer
+export const CHALLENGE_PRESSES = 2; // then it is the user's turn: pressing on and on only makes Cloudflare stricter
+export const CHALLENGE_MS = 25_000; // all of it together
+export const CALL_BUDGET_MS = 50_000; // Kiki gives a call 60 s, page load included
+export const CHALLENGE_NOTE = "Cloudflare is asking to verify you are human and it did not pass by itself. Ask the user to do it in this tab, then go on. Do not reload the page or press the box again and again.";
+
+/**
+ * What to do about a Cloudflare check now: "wait", "press", or how it ended: "passed", "needs_user", or "clicked" (pressed,
+ * but the page doesn't let us see whether it went through).
+ * `seen`: what is on the page (lookAtChallenge), undefined when nothing is; `gone`: looks in a row that saw nothing (one may
+ * just be the page between two loads); `since`: when it was found, or last pressed.
+ */
+export function challengeStep({ seen, gone = 0, presses, since, now, end }) {
+  if (seen?.passed) return "passed";
+  if (!seen && gone >= 2) return "passed";
+  const waited = now - since >= (presses ? CHALLENGE_AGAIN_MS : CHALLENGE_AUTO_MS);
+  const cantTell = presses > 0 && seen?.kind === "widget" && seen.passed === null && !seen.box;
+  if (cantTell && waited) return "clicked";
+  if (now >= end) return "needs_user";
+  if (!seen || !waited) return "wait";
+  if (seen.covered) return "needs_user"; // a press would land on what lies over it
+  if (!seen.box) return "wait"; // still checking: there is no box to press yet
+  return presses < CHALLENGE_PRESSES ? "press" : "needs_user";
+}

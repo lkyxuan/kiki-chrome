@@ -1,8 +1,8 @@
 // Service worker: keeps one WebSocket to Kiki on this Mac and runs the actions Kiki sends,
 // only inside tabs this extension opened and the tabs those popped up.
-import { ACTIONS, DEBUGGER_IDLE_MS, DEFAULT_SERVER, GROUP_TITLE, HEARTBEAT_MS, KEEP_RECENT_MS, MAX_TABS, SHOT_WAIT_MS, STOPPED, WORKING_MS, backoff, charKeyEvent, clickPoint, closeMeansStop, fail, hello, isNewTabPage, keyEvent, mousePath, ok, newInstallId, openerPath, parseCall, typingPlan, validName } from "./protocol.js";
+import { ACTIONS, CALL_BUDGET_MS, CHALLENGE_MS, CHALLENGE_NOTE, DEBUGGER_IDLE_MS, DEFAULT_SERVER, GROUP_TITLE, HEARTBEAT_MS, KEEP_RECENT_MS, MAX_TABS, SHOT_WAIT_MS, STOPPED, WORKING_MS, backoff, challengeStep, charKeyEvent, clickPoint, closeMeansStop, fail, hello, isNewTabPage, keyEvent, mousePath, ok, newInstallId, openerPath, parseCall, typingPlan, validName } from "./protocol.js";
 import { barAway, drawBar } from "./bar.js";
-import { cursorCheck, deepQuery, findText, locate, markRef, pointInfo, putFiles, snapshotPage, unmarkRef } from "./page.js";
+import { challengeBox, cursorCheck, deepQuery, findChallenge, findText, locate, markRef, pointInfo, putFiles, snapshotPage, unmarkRef } from "./page.js";
 
 const VERSION = chrome.runtime.getManifest().version;
 let ws = null;
@@ -98,7 +98,7 @@ async function paintBar(tabId) {
   const { bar } = await chrome.storage.local.get("bar"); // how the user left it: small or not, moved aside
   const b = bars.get(tabId);
   if (!b) return;
-  const words = Object.fromEntries(["running", "stopped", "stoppedStep", "stoppedNote", "stop", "go", "less", "more", "drag", "open", "click", "type", "key", "scroll", "upload", "look", "waiting"].map((k) => [k, t(`bar_${k}`)]));
+  const words = Object.fromEntries(["running", "stopped", "stoppedStep", "stoppedNote", "stop", "go", "less", "more", "drag", "open", "click", "type", "key", "scroll", "upload", "check", "look", "waiting"].map((k) => [k, t(`bar_${k}`)]));
   await chrome.scripting.executeScript({ target: { tabId }, func: drawBar, args: [{ ...b, stopped, mini: !!bar?.mini, dx: bar?.dx || 0, words, idleMs: WORKING_MS }], injectImmediately: true });
 }
 
@@ -563,6 +563,71 @@ async function typeText(goOn, tabId, text) {
   }
 }
 
+// ---------- Cloudflare's "verify you are human" ----------
+
+// Off unless the user turns it on in the popup. Kiki leaves the check alone first (it often passes by itself), then presses
+// its box like any other click, twice at most; after that the user does it.
+const gaveUp = new Map(); // tabId -> address where it is the user's turn: don't wait and press there again at every look
+chrome.tabs.onRemoved.addListener((tabId) => gaveUp.delete(tabId));
+
+/** What the page shows now: undefined for no check, "busy" when the page can't be looked at (it is loading another one). */
+async function lookAtChallenge(goOn, tabId, bringIn = false) {
+  goOn();
+  const target = { tabId };
+  const look = async () => {
+    const [main] = await chrome.scripting.executeScript({ target, func: findChallenge, args: [bringIn], injectImmediately: true });
+    const seen = main?.result;
+    if (!seen?.src || seen.passed) return seen || undefined;
+    const boxes = (await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, func: challengeBox, injectImmediately: true })).map((r) => r.result).filter(Boolean);
+    const box = boxes.find((b) => b.src === seen.src) || (boxes.length === 1 ? boxes[0] : undefined);
+    if (box) seen.box = { x: seen.x + box.x, y: seen.y + box.y, w: box.w, h: box.h, vw: seen.vw, vh: seen.vh };
+    return seen;
+  };
+  const seen = await Promise.race([look().catch(() => "busy"), sleep(3_000).then(() => "busy")]);
+  goOn();
+  return seen;
+}
+
+/** Gets past a Cloudflare check on this page, if there is one: { challenge } to add to the answer, {} without one. */
+async function passChallenge(goOn, tabId, started = Date.now()) {
+  if ((await chrome.storage.local.get("passChallenge")).passChallenge !== true) return {};
+  let seen = await lookAtChallenge(goOn, tabId);
+  if (!seen || seen === "busy" || seen.passed) {
+    if (seen !== "busy") gaveUp.delete(tabId);
+    return {};
+  }
+  const tab = await chrome.tabs.get(tabId);
+  const asked = { challenge: "needs_user", note: CHALLENGE_NOTE };
+  if (gaveUp.get(tabId) === tab.url) return asked;
+  showBar(tabId, { step: "check", target: "" });
+  await show(goOn, tab); // a page that isn't painted doesn't get through
+  let since = Date.now(), presses = 0, gone = 0;
+  const end = Math.min(since + CHALLENGE_MS, started + CALL_BUDGET_MS);
+  for (;;) {
+    const loading = seen === "busy" || (!seen && (await chrome.tabs.get(tabId)).status !== "complete");
+    gone = seen || loading ? 0 : gone + 1;
+    const step = challengeStep({ seen: seen === "busy" ? undefined : seen, gone, presses, since, now: Date.now(), end });
+    if (step === "needs_user") {
+      gaveUp.set(tabId, (await chrome.tabs.get(tabId)).url);
+      return asked;
+    }
+    if (step !== "wait" && step !== "press") {
+      gaveUp.delete(tabId);
+      return { challenge: step };
+    }
+    if (step === "press") {
+      // scrolled into the window and looked at once more: it may have passed, moved or been covered meanwhile
+      seen = await lookAtChallenge(goOn, tabId, true);
+      if (!seen?.box || seen.covered) continue;
+      await mouseClick(goOn, tabId, seen.box);
+      presses++;
+      since = Date.now();
+    }
+    await sleep(500);
+    seen = await lookAtChallenge(goOn, tabId);
+  }
+}
+
 // ---------- the Kiki window ----------
 
 const winQueue = queue(); // two opens at once must not each find no window and make one
@@ -739,13 +804,15 @@ async function act(action, p, goOn) {
       await touch(tab.id);
       await makeRoom(goOn, tab.id);
       goOn();
+      const started = Date.now();
       bars.set(tab.id, { step: "open", target: "", busy: true }); // drawn as soon as there is a page (onUpdated)
       try {
         await chrome.tabs.update(tab.id, { url: p.url });
         await sleep(300);
         await waitLoaded(tab.id);
+        const check = await passChallenge(goOn, tab.id, started);
         const t = await chrome.tabs.get(tab.id);
-        return { tabId: t.id, url: t.url, title: t.title };
+        return { tabId: t.id, url: t.url, title: t.title, ...check };
       } finally {
         lastUsed.set(tab.id, Date.now());
         if (bars.has(tab.id)) showBar(tab.id, { busy: running.has(tab.id) });
@@ -753,18 +820,24 @@ async function act(action, p, goOn) {
     }
     case "navigate": {
       goOn();
+      const started = Date.now();
+      gaveUp.delete(p.tabId);
       await chrome.tabs.update(p.tabId, { url: p.url });
       await sleep(300);
       await waitLoaded(p.tabId);
+      const check = await passChallenge(goOn, p.tabId, started);
       const t = await chrome.tabs.get(p.tabId);
-      return { url: t.url, title: t.title };
+      return { url: t.url, title: t.title, ...check };
     }
     case "close":
       goOn();
       await closeTab(p.tabId);
       return { closed: p.tabId };
-    case "snapshot":
-      return inPage(goOn, p.tabId, snapshotPage, Number(p.maxText) || 6000);
+    case "snapshot": {
+      // here too: a form's own check shows up after the page has loaded, and a click can lead to a page with one
+      const check = await passChallenge(goOn, p.tabId);
+      return { ...(await inPage(goOn, p.tabId, snapshotPage, Number(p.maxText) || 6000)), ...check };
+    }
     case "find": {
       // a button the list missed (drawn with a plain <div>, deep in a web component): find it by the words on it
       const r = await inPage(goOn, p.tabId, findText, String(p.text));

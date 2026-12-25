@@ -6,7 +6,7 @@
   "description": "Chrome extension that lets Kiki drive your browser profiles, one account per profile.",
   "scripts": {
     "test": "node --test test/*.test.js",
-    "smoke": "node scripts/smoke.cjs && node scripts/smoke-bar.cjs"
+    "smoke": "node scripts/smoke.cjs && node scripts/smoke-bar.cjs && node scripts/smoke-challenge.cjs"
   },
   "license": "MIT",
   "devDependencies": {
