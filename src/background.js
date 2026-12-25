@@ -76,6 +76,8 @@ async function runCall(action, params) {
   try {
     return await Promise.race([run(action, params, goOn), told]);
   } catch (e) {
+    // "Cancel" on Chrome's bar fails the running step, sometimes a moment before Chrome says it was the user (onDetach)
+    if (!over && /detached|not attached/i.test(e?.message)) await sleep(200);
     throw over ? new Error(STOPPED) : e; // "Debugger is not attached" and the like: the stop is the reason
   } finally {
     onStop.delete(tell);

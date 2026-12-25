@@ -225,7 +225,16 @@ addEventListener("click",e=>{seen.trusted&&=e.isTrusted},true);</script>`;
   const isStopped = (r) => !r.ok && /^STOPPED_BY_USER/.test(r.error);
   const LONG = "the quick brown fox jumps over the lazy dog ".repeat(6);
   const waysToStop = {
-    "Cancel on Chrome's bar": () => sw.evaluate(async (tabId) => { await chrome.debugger.detach({ tabId }); chrome.debugger.onDetach.dispatch({ tabId }, "canceled_by_user"); }, opened2.result.tabId),
+    // the running step fails first and Chrome says a moment later that it was the user: still a stop, not an error
+    "Cancel on Chrome's bar": () => sw.evaluate(async (tabId) => {
+      const real = chrome.debugger.sendCommand;
+      const failed = new Promise((res) => { chrome.debugger.sendCommand = (...a) => real.apply(chrome.debugger, a).catch((e) => { res(); throw e; }); });
+      await chrome.debugger.detach({ tabId });
+      await Promise.race([failed, new Promise((r) => setTimeout(r, 1000))]);
+      await new Promise((r) => setTimeout(r, 30));
+      chrome.debugger.sendCommand = real;
+      chrome.debugger.onDetach.dispatch({ tabId }, "canceled_by_user");
+    }, opened2.result.tabId),
     "stop in Kiki": () => call("admin.stop", { stopped: true }),
   };
   for (const [name, stop] of Object.entries(waysToStop)) {
