@@ -1,12 +1,12 @@
 {
   "name": "kiki-chrome",
-  "version": "0.1.20",
+  "version": "0.1.21",
   "private": true,
   "type": "module",
   "description": "Chrome extension that lets Kiki drive your browser profiles, one account per profile.",
   "scripts": {
     "test": "node --test test/*.test.js",
-    "smoke": "node scripts/smoke.cjs && node scripts/smoke-bar.cjs && node scripts/smoke-challenge.cjs"
+    "smoke": "node scripts/smoke.cjs && node scripts/smoke-bar.cjs && node scripts/smoke-challenge.cjs && node scripts/smoke-download.cjs"
   },
   "license": "MIT",
   "devDependencies": {

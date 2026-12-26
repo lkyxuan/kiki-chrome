@@ -1,0 +1,101 @@
+// Real-browser check for `download`: every way a page hands over a file, byte for byte. Run: npm run smoke
+const { chromium } = require("playwright");
+const { WebSocketServer } = require("ws");
+const http = require("http"), fs = require("fs"), path = require("path"), os = require("os"), crypto = require("crypto"), zlib = require("zlib");
+const EXT = path.resolve(__dirname, "..");
+
+const png = (w, h) => {
+  const chunk = (t, d) => { const b = Buffer.concat([Buffer.from(t), d]), n = Buffer.alloc(4), c = Buffer.alloc(4); n.writeUInt32BE(d.length); c.writeUInt32BE(zlib.crc32(b)); return Buffer.concat([n, b, c]); };
+  const head = Buffer.alloc(13); head.writeUInt32BE(w, 0); head.writeUInt32BE(h, 4); head.set([8, 2, 0, 0, 0], 8);
+  const rows = Buffer.concat(Array.from({ length: h }, () => Buffer.concat([Buffer.from([0]), crypto.randomBytes(w * 3)])));
+  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk("IHDR", head), chunk("IDAT", zlib.deflateSync(rows)), chunk("IEND", Buffer.alloc(0))]);
+};
+const SMALL = png(200, 150), LARGE = png(1200, 900), ZIP = crypto.randomBytes(3_000_000), VIDEO = crypto.randomBytes(500_000), HUGE = 41 * 1048576;
+
+const PAGE = `<!doctype html><title>Files</title><style>img,video{width:200px;height:150px}</style>
+<img alt="登录图" src="/pic.png?1"><img alt="别站图" src="http://localhost:8732/pic.png?2">
+<img alt="有大图" src="/pic.png?3" srcset="/pic.png?3 200w, /large.png 1200w" sizes="200px"><img alt="网页造的图" id=b>
+<img alt="小图标" src="/pic.png?4" style="width:20px;height:20px"><video aria-label="短片" src="/v.mp4"></video>
+<div style="position:relative;width:200px;height:150px" id=over><img alt="盖住的" src="/pic.png?5"><div style="position:absolute;inset:0"></div><button style="position:absolute;right:4px;top:4px;width:30px;height:30px" aria-label="角上下载" onclick="location.href='/file.zip'"></button></div>
+<button onclick="location.href='/file.zip'">附件下载</button><button onclick="save(true)">造好就扔</button><button onclick="save(false)">用事件点</button>
+<button onclick="window.open('/file.zip')">新窗口下载</button><button onclick="const i=document.createElement('iframe');i.src='/file.zip';document.body.append(i)">框里下载</button>
+<button onclick="const a=document.createElement('a');a.href='/large.png';a.download='大图.png';setTimeout(()=>a.click(),1500)">等一会儿才给</button>
+<button onclick="this.dataset.n=1">什么都不给</button><button onclick="location.href='/huge'">太大的</button><a href="/doc.pdf">看文档</a>
+<script>fetch('/pic.png').then(r=>r.blob()).then(x=>b.src=URL.createObjectURL(x));
+window.native=[URL.createObjectURL,HTMLAnchorElement.prototype.click,HTMLAnchorElement.prototype.dispatchEvent];
+async function save(direct){const u=URL.createObjectURL(await (await fetch('/large.png')).blob());const a=document.createElement('a');a.href=u;a.download='成品.png';direct?a.click():a.dispatchEvent(new MouseEvent('click'));URL.revokeObjectURL(u)}</script>`;
+
+(async () => {
+  const serve = (q, r) => {
+    const p = q.url.split("?")[0];
+    const send = (type, body, more = {}) => { r.writeHead(200, { "content-type": type, ...more }); r.end(body); };
+    if (p === "/") return send("text/html; charset=utf-8", PAGE, { "set-cookie": "login=yes; SameSite=Lax" });
+    // everything else needs the login, like ChatGPT's pictures (the other site only checks who asks)
+    if (!/login=yes/.test(q.headers.cookie || "") && !q.headers.host.startsWith("localhost")) return send("text/html", "<title>Log in</title>");
+    if (p === "/pic.png") return send("image/png", SMALL);
+    if (p === "/large.png") return send("image/png", LARGE);
+    if (p === "/v.mp4") return send("video/mp4", VIDEO);
+    if (p === "/doc.pdf") return send("application/pdf", "%PDF-1.4 test");
+    if (p === "/file.zip") return send("application/zip", ZIP, { "content-disposition": "attachment; filename=\"x.zip\"; filename*=UTF-8''%E6%96%87%E4%BB%B6.zip" });
+    if (p === "/huge") { r.writeHead(200, { "content-type": "application/octet-stream", "content-length": HUGE, "content-disposition": "attachment" }); return r.write(Buffer.alloc(65536)); }
+    r.writeHead(404, { "content-type": "text/html" }); r.end("no");
+  };
+  http.createServer(serve).listen(8731); http.createServer(serve).listen(8732);
+  const wss = new WebSocketServer({ port: 8733, path: "/ext", maxPayload: 64 * 1048576 });
+  let sock, nextId = 1; const pending = new Map();
+  const connected = new Promise((res) => wss.on("connection", (s) => s.on("message", (d) => {
+    const m = JSON.parse(d);
+    if (m.type === "hello") { sock = s; s.send(JSON.stringify({ type: "welcome", name: "test" })); res(); }
+    if (m.type === "result") { pending.get(m.id)?.(m); pending.delete(m.id); }
+  })));
+  const call = (action, params = {}) => new Promise((res) => { const id = nextId++; pending.set(id, res); sock.send(JSON.stringify({ type: "call", id, action, params })); });
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kc-dl-"));
+  const ctx = await chromium.launchPersistentContext(dir, { headless: !process.env.HEADFUL, channel: "chromium", args: [`--disable-extensions-except=${EXT}`, `--load-extension=${EXT}`, "--lang=zh-CN"] });
+  let [sw] = ctx.serviceWorkers(); if (!sw) sw = await ctx.waitForEvent("serviceworker");
+  await sw.evaluate(() => chrome.storage.local.set({ name: "浏览器1", token: "abc", server: "ws://127.0.0.1:8733/ext" }));
+  await connected;
+
+  const check = (what, good, more = "") => { console.log(`${what}: ${good ? "OK" : "FAIL"} ${good ? "" : JSON.stringify(more)}`); if (!good) process.exitCode = 1; };
+  const { tabId } = (await call("open", { url: "http://127.0.0.1:8731/" })).result;
+  await new Promise((r) => setTimeout(r, 800));
+  const snap = (await call("snapshot", { tabId })).result;
+  check("snapshot lists content pictures and videos, not icons", JSON.stringify(snap.images?.map((i) => i.name)) === JSON.stringify(["登录图", "别站图", "有大图", "网页造的图", "短片", "盖住的"]) && snap.images[0].width === 200, snap.images);
+  const pic = (name) => snap.images.find((i) => i.name === name).ref;
+  const btn = (name) => snap.elements.find((e) => e.name === name).ref;
+  const brief = (r) => ({ ...r, result: r.result && { ...r.result, data: r.result.data?.length } });
+  const same = async (what, params, want, name) => {
+    const r = await call("download", { tabId, ...params });
+    const got = r.ok && Buffer.from(r.result.data, "base64");
+    check(what, r.ok && got.equals(want) && r.result.size === want.length && (name === undefined || r.result.name === name) && r.result.url === "http://127.0.0.1:8731/", brief(r));
+  };
+  await same("a picture behind a login", { ref: pic("登录图") }, SMALL, "pic.png");
+  await same("a picture from another site", { ref: pic("别站图") }, SMALL);
+  await same("the largest version on offer", { ref: pic("有大图") }, LARGE, "large.png");
+  await same("a blob: picture", { ref: pic("网页造的图") }, SMALL, "");
+  await same("a video file", { ref: pic("短片") }, VIDEO, "v.mp4");
+  await same("an address with the login", { url: "http://127.0.0.1:8731/file.zip" }, ZIP, "文件.zip");
+  await same("a link to a file", { ref: btn("看文档") }, Buffer.from("%PDF-1.4 test"), "doc.pdf");
+  await same("a button that opens an attachment", { ref: btn("附件下载") }, ZIP, "文件.zip");
+  await same("a button whose page builds the file and drops it", { ref: btn("造好就扔") }, LARGE, "成品.png");
+  await same("the same with a made-up click event", { ref: btn("用事件点") }, LARGE, "成品.png");
+  await same("a button that downloads in a frame", { ref: btn("框里下载") }, ZIP, "文件.zip");
+  await same("a button that takes a while", { ref: btn("等一会儿才给") }, LARGE);
+  await same("a button that downloads in a new tab", { ref: btn("新窗口下载") }, ZIP, "文件.zip");
+  await call("eval", { tabId, expression: "document.getElementById('over').scrollIntoView({block:'center'})" });
+  const at = JSON.parse((await call("eval", { tabId, expression: "(()=>{const r=document.getElementById('over').getBoundingClientRect();return JSON.stringify({x:r.x,y:r.y})})()" })).result.value);
+  await same("a spot on a covered picture", { x: at.x + 60, y: at.y + 80 }, SMALL, "pic.png");
+  await same("a small button on a picture is the button", { x: at.x + 181, y: at.y + 19 }, ZIP, "文件.zip");
+  const page = await call("download", { tabId, url: "http://127.0.0.1:8731/" });
+  check("a web page is not a file", !page.ok && /web page, not a file/.test(page.error), brief(page));
+  const huge = await call("download", { tabId, ref: btn("太大的") });
+  check("too big is refused", !huge.ok && /larger than 40 MB/.test(huge.error), brief(huge));
+  const none = await call("download", { tabId, ref: btn("什么都不给") });
+  check("a button that gives nothing says so", !none.ok && /handed over no file/.test(none.error), brief(none));
+  const back = (await call("eval", { tabId, expression: "native[0]===URL.createObjectURL && native[1]===HTMLAnchorElement.prototype.click && native[2]===HTMLAnchorElement.prototype.dispatchEvent && !Object.hasOwn(HTMLAnchorElement.prototype,'dispatchEvent') && !Object.getOwnPropertyNames(window).some(k=>/^k[0-9a-f]{8}$/.test(k))" })).result.value;
+  check("the page is put back as it was", back === true, back);
+  const tabs = (await call("tabs")).result.tabs;
+  check("no empty tab left behind, the page is still there", tabs.length === 1 && tabs[0].url === "http://127.0.0.1:8731/", tabs);
+  await ctx.close();
+  fs.rmSync(dir, { recursive: true, force: true });
+  process.exit();
+})().catch((e) => { console.error(e); process.exit(1); });

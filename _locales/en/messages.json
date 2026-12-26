@@ -187,6 +187,9 @@
   "bar_upload": {
     "message": "Uploading a file"
   },
+  "bar_download": {
+    "message": "Downloading a file"
+  },
   "bar_check": {
     "message": "Getting past the Cloudflare check"
   },

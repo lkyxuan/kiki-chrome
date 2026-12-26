@@ -199,3 +199,31 @@ test("a Cloudflare check: how it ended", () => {
   assert.equal(step({ gone: 0, now: 60_000 }), "needs_user", "a page that never finishes loading");
   assert.equal(step({ seen: { kind: "widget", passed: null } }), "clicked", "pressed, and the page keeps no answer we can see");
 });
+
+test("download needs something to download: ref, a spot, or an address", async () => {
+  const { parseCall } = await import("../src/protocol.js");
+  const call = (params) => parseCall({ type: "call", id: 1, action: "download", params: { tabId: 1, ...params } });
+  assert.throws(() => call({}), /needs ref, or x and y, or url/);
+  assert.throws(() => call({ url: "file:///etc/passwd" }), /http/);
+  for (const p of [{ ref: 3 }, { x: 1, y: 2 }, { url: "https://a.com/b.png" }]) assert.equal(call(p).action, "download");
+});
+
+test("isFile: attachments and anything that isn't a web page; never an error or a redirect", async () => {
+  const { isFile } = await import("../src/protocol.js");
+  assert.equal(isFile(200, "image/png", ""), true);
+  assert.equal(isFile(200, "text/html", "attachment; filename=a.html"), true);
+  assert.equal(isFile(200, "text/html; charset=utf-8", ""), false);
+  assert.equal(isFile(200, "", ""), false);
+  assert.equal(isFile(302, "application/zip", "attachment"), false);
+  assert.equal(isFile(403, "application/json", ""), false);
+});
+
+test("fileName: what the site calls it, else the end of the address, else nothing", async () => {
+  const { fileName } = await import("../src/protocol.js");
+  assert.equal(fileName("https://a.com/x", "attachment; filename=\"a \\\"b\\\".png\""), 'a "b".png');
+  assert.equal(fileName("https://a.com/x", "attachment; filename=x.zip; filename*=UTF-8''%E6%96%87.zip"), "文.zip");
+  assert.equal(fileName("https://a.com/x", "attachment; filename=%zz.zip"), "%zz.zip");
+  assert.equal(fileName("https://a.com/d/pic%201.webp?x=1"), "pic 1.webp");
+  assert.equal(fileName("https://chatgpt.com/backend-api/estuary/content?id=file_1"), "");
+  assert.equal(fileName("blob:https://a.com/1-2"), "");
+});

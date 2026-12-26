@@ -141,9 +141,148 @@ export function snapshotPage(maxText) {
   } finally {
     globalThis.__kikiBar?.through(false);
   }
+  // pictures and videos big enough to be content, numbered after the elements: `download` takes these numbers
+  const images = [];
+  const gather = (root) => {
+    for (const el of root.querySelectorAll("*")) {
+      if (images.length >= 40) return;
+      if (el.shadowRoot) gather(el.shadowRoot);
+      const video = el.tagName === "VIDEO";
+      if (!(video || el.tagName === "IMG") || !(el.currentSrc || el.src) || !visible(el)) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width < 100 || r.height < 100) continue;
+      n += 1;
+      refs[n] = new WeakRef(el);
+      images.push({ ref: n, kind: video ? "video" : "image", name: clean(el.alt || el.getAttribute("aria-label") || el.title), width: video ? el.videoWidth : el.naturalWidth, height: video ? el.videoHeight : el.naturalHeight });
+    }
+  };
+  gather(document);
   globalThis.__kikiRefs = refs;
   const text = clean(document.body?.innerText, maxText || 6000);
-  return { title: document.title, url: location.href, elements, text };
+  return { title: document.title, url: location.href, elements, ...(images.length ? { images } : {}), text };
+}
+
+/**
+ * What `download` was pointed at: { urls } = addresses to take the file from, best first (the picture or video itself, or a
+ * link that is plainly a file), or { press: true } = a button that has to be pressed for the page to hand over its file.
+ */
+export function downloadTarget(ref, x, y) {
+  const host = (e) => e.parentElement || e.getRootNode()?.host || null;
+  const isMedia = (e) => /^(IMG|VIDEO|AUDIO)$/.test(e.tagName);
+  const big = (e) => { const r = e.getBoundingClientRect(); return r.width >= 100 && r.height >= 100; };
+  let el, under = [];
+  if (ref != null) {
+    el = globalThis.__kikiRefs?.[Number(ref)]?.deref();
+    if (!el || !el.isConnected) return { error: `no element ${ref}; take a new snapshot` };
+  } else {
+    globalThis.__kikiBar?.through(true);
+    let root = document;
+    for (let top; (top = root.elementFromPoint(x, y)); root = top.shadowRoot) {
+      under.unshift(...root.elementsFromPoint(x, y));
+      if (!el || top !== el) el = top;
+      if (!top.shadowRoot || top.shadowRoot === root) break;
+    }
+    globalThis.__kikiBar?.through(false);
+    if (!el) return { error: `nothing at ${Math.round(x)},${Math.round(y)}; take a new screenshot` };
+  }
+  let control = null;
+  for (let e = el; e && !control; e = host(e)) if (e.matches?.("a[href], button, [role=button], [role=link], [role=menuitem]")) control = e;
+  const href = control?.tagName === "A" ? control.href : "";
+  if (href && !isMedia(el) && (control.hasAttribute("download") || /^(blob|data):/i.test(href) || (/^https?:/i.test(href) && /\.(png|jpe?g|gif|webp|avif|svg|bmp|tiff?|heic|mp4|mov|webm|mp3|wav|m4a|pdf|zip|csv|xlsx?|docx?|pptx?|txt|json|epub|dmg)$/i.test(new URL(href).pathname))))
+    return { urls: [href], name: control.download || "" };
+  // the picture itself, one inside what was pointed at, or one under an overlay; a small button on a picture is a button
+  let media = isMedia(el) ? el : null;
+  if (!media && !(control && !big(control))) media = [...el.querySelectorAll("img, video")].find(big) || under.find((e) => isMedia(e) && big(e)) || null;
+  if (!media) return { press: true };
+  const urls = [];
+  if (media.tagName === "IMG") {
+    // the largest version the page offers, then the one it shows
+    const sets = [media.srcset, ...(media.parentElement?.tagName === "PICTURE" ? [...media.parentElement.querySelectorAll("source")].map((s) => s.srcset) : [])];
+    const offers = sets.flatMap((s) => [...String(s || "").matchAll(/(\S*[^\s,])(?:\s+([\d.]+)([wx]))?\s*(?:,|$)/g)].map((m) => ({ url: m[1], size: Number(m[2] || 1) * (m[3] === "w" ? 1 : media.naturalWidth || 1) })));
+    const best = offers.sort((a, b) => b.size - a.size)[0];
+    if (best && offers.length > 1) urls.push(new URL(best.url, document.baseURI).href);
+  }
+  const shown = media.currentSrc || media.src;
+  if (shown && !urls.includes(shown)) urls.push(shown);
+  if (!urls.length) return { error: "this picture or video has no address to save from" };
+  return { urls, name: "", video: media.tagName !== "IMG" };
+}
+
+/** Fetch an address as the page itself would (its login, blob: addresses) and hand back the bytes as base64. */
+export async function fetchInPage(url, max) {
+  try {
+    const r = await fetch(url, { credentials: "include" });
+    const b = await r.blob();
+    if (b.size > max) return { tooBig: true };
+    const data = await new Promise((res, rej) => {
+      const f = new FileReader();
+      f.onload = () => res(f.result.slice(f.result.indexOf(",") + 1));
+      f.onerror = () => rej(f.error);
+      f.readAsDataURL(b);
+    });
+    return { status: r.status || 200, type: r.headers.get("content-type") || b.type, disposition: r.headers.get("content-disposition") || "", from: r.url || url, size: b.size, data };
+  } catch (e) {
+    return { error: String(e?.message || e) };
+  }
+}
+
+/**
+ * Runs in the page's own world, only while a download button is being pressed. Pages often build the file themselves
+ * (createObjectURL), click a link that is not in the page, and drop the file right after: keep it, and don't let Chrome
+ * put a second copy in the user's Downloads. releaseBlobs puts everything back.
+ */
+export function holdBlobs(key) {
+  const kept = new Map(), clicked = [];
+  const make = URL.createObjectURL, proto = HTMLAnchorElement.prototype, click = proto.click, send = proto.dispatchEvent;
+  URL.createObjectURL = function createObjectURL(o) {
+    const u = make.call(URL, o);
+    if (o instanceof Blob) kept.set(u, o);
+    return u;
+  };
+  const take = (a) => {
+    if (!/^(blob|data):/i.test(a.href) || !a.hasAttribute("download")) return false;
+    clicked.push({ url: a.href, name: a.download });
+    return true;
+  };
+  proto.click = function () {
+    if (this.isConnected || !take(this)) return click.call(this);
+  };
+  proto.dispatchEvent = function (e) {
+    return !this.isConnected && e?.type === "click" && take(this) ? true : send.call(this, e);
+  };
+  Object.defineProperty(window, key, {
+    configurable: true,
+    value: {
+      clicked,
+      kept,
+      undo() {
+        URL.createObjectURL = make;
+        proto.click = click;
+        delete proto.dispatchEvent;
+        delete window[key];
+      },
+    },
+  });
+}
+
+/** The file the page built, once its link was clicked: undefined while there is none. `url`: Chrome says this one started. */
+export async function heldBlob(key, url, max) {
+  const h = window[key];
+  const hit = url ? { url, name: "" } : h?.clicked[0];
+  if (!hit) return undefined;
+  const b = h?.kept.get(hit.url) || (await fetch(hit.url).then((r) => r.blob(), () => undefined));
+  if (!b) return { error: "the page dropped the file before it could be read" };
+  if (b.size > max) return { tooBig: true };
+  const data = await new Promise((res) => {
+    const f = new FileReader();
+    f.onload = () => res(f.result.slice(f.result.indexOf(",") + 1));
+    f.readAsDataURL(b);
+  });
+  return { type: b.type, name: hit.name, from: hit.url.slice(0, 200), size: b.size, data };
+}
+
+export function releaseBlobs(key) {
+  window[key]?.undo();
 }
 
 /**
