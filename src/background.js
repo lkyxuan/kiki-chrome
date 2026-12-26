@@ -459,10 +459,10 @@ const between = (lo, hi) => lo + Math.round(Math.random() * (hi - lo));
 const mouseAt = new Map(); // tabId -> { x, y }
 
 /** Glide the mouse to `to` along a curved path, like a hand would. */
-async function moveMouse(goOn, tabId, to, view) {
+async function moveMouse(goOn, tabId, to, view, path) {
   const from = mouseAt.get(tabId) || { x: between(0, view?.vw || 800), y: between(0, view?.vh || 600) };
   await ready(goOn, tabId);
-  for (const pt of mousePath(from, to)) {
+  for (const pt of path || mousePath(from, to)) {
     if (pt.wait) await sleep(pt.wait);
     goOn();
     // Not waiting for each: a page behind another tab answers only when Chrome next paints it, about once a second,
@@ -496,9 +496,12 @@ async function drift(tabId) {
     if ((await chrome.windows.get(tab.windowId)).focused) return;
     const spot = await inPage(goOn, tabId, driftSpot, mouseAt.get(tabId) || null);
     if (!spot) return;
+    const paths = spot.to.map((to) => mousePath(spot.from, to));
+    const clear = await inPage(goOn, tabId, driftSpot, spot.from, paths);
+    const path = paths[clear?.path] || mousePath(spot.from, spot.few);
     goOn();
     mouseAt.set(tabId, spot.from);
-    await pastBar(tabId, spot.to, () => moveMouse(goOn, tabId, spot.to, spot));
+    await pastBar(tabId, path.at(-1), () => moveMouse(goOn, tabId, path.at(-1), undefined, path));
   } finally {
     // stopped: goes on after the next action, not by itself
     if (here && !over()) rest(tabId);

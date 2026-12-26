@@ -549,8 +549,10 @@ export function cursorCheck(start, ref) {
  * Where the mouse may go next while Kiki rests (`from`: where it is, null when it has not been in this page yet):
  * a short way off and never onto a link or button, which could open something over the page. Resting on one already
  * (Kiki just opened a menu there), it stays on it, or the menu may close.
+ * Asked twice: first for some spots (`to`; `few` is a move of a few pixels for when there is no room), then with the
+ * `paths` the mouse would really take there, curves and all: `path` is the first that keeps to this the whole way.
  */
-export function driftSpot(from) {
+export function driftSpot(from, paths) {
   const w = innerWidth, h = innerHeight, m = 8;
   if (w < 40 || h < 40) return null;
   const top = h > 200 ? 64 : m; // Kiki's own bar lives along the top
@@ -558,7 +560,7 @@ export function driftSpot(from) {
   const live = ({ x, y }) => {
     let el = document.elementFromPoint(x, y);
     for (let inner; (inner = el?.shadowRoot?.elementFromPoint(x, y)) && inner !== el; ) el = inner;
-    return el && (el.closest(LIVE) || (getComputedStyle(el).cursor === "pointer" ? el : null));
+    return (el && (el.closest(LIVE) || (getComputedStyle(el).cursor === "pointer" ? el : null))) || null;
   };
   const rand = (lo, hi) => lo + Math.random() * (hi - lo);
   const near = (v, d, lo, hi) => rand(Math.max(lo, v - d), Math.min(hi, v + d));
@@ -567,24 +569,23 @@ export function driftSpot(from) {
     let start = from && from.x < w && from.y < h ? from : null;
     const fresh = !start;
     for (let i = 0; fresh && i < 12 && (!start || live(start)); i++) start = { x: rand(w * 0.25, w * 0.75), y: rand(Math.max(top, h * 0.3), h * 0.75) };
-    const go = (to) => ({ from: start, to, vw: w, vh: h });
-    const on = !fresh && live(start);
+    const on = fresh ? null : live(start);
+    if (paths) return { path: paths.findIndex((p) => p.every((pt) => live(pt) === on)) };
+    const to = [];
     if (on) {
       const r = on.getBoundingClientRect();
-      for (let i = 0; i < 12; i++) {
-        const to = { x: near(start.x, 40, Math.max(0, r.left + 1), Math.min(w, r.right) - 1), y: near(start.y, 40, Math.max(0, r.top + 1), Math.min(h, r.bottom) - 1) };
-        if (Math.hypot(to.x - start.x, to.y - start.y) >= 2 && live(to) === on) return go(to);
+      for (let i = 0; i < 24 && to.length < 8; i++) {
+        const spot = { x: near(start.x, 40, Math.max(0, r.left + 1), Math.min(w, r.right) - 1), y: near(start.y, 40, Math.max(0, r.top + 1), Math.min(h, r.bottom) - 1) };
+        if (Math.hypot(spot.x - start.x, spot.y - start.y) >= 2 && live(spot) === on) to.push(spot);
       }
     } else {
-      for (let i = 0; i < 24; i++) {
+      for (let i = 0; i < 48 && to.length < 8; i++) {
         const a = rand(0, Math.PI * 2), d = rand(30, 140);
-        const to = { x: Math.min(w - m, Math.max(m, start.x + Math.cos(a) * d)), y: Math.min(h - m, Math.max(top, start.y + Math.sin(a) * d)) };
-        if (Math.hypot(to.x - start.x, to.y - start.y) < 10) continue;
-        if ([0.25, 0.5, 0.75, 1].every((s) => !live({ x: start.x + (to.x - start.x) * s, y: start.y + (to.y - start.y) * s }))) return go(to);
+        const spot = { x: Math.min(w - m, Math.max(m, start.x + Math.cos(a) * d)), y: Math.min(h - m, Math.max(top, start.y + Math.sin(a) * d)) };
+        if (Math.hypot(spot.x - start.x, spot.y - start.y) >= 10 && !live(spot)) to.push(spot);
       }
     }
-    // no room (links all around): just a few pixels
-    return go({ x: start.x + (start.x > w / 2 ? -3 : 3), y: start.y + (start.y > h / 2 ? -2 : 2) });
+    return { from: start, to, few: { x: start.x + (start.x > w / 2 ? -3 : 3), y: start.y + (start.y > h / 2 ? -2 : 2) } };
   } finally {
     globalThis.__kikiBar?.through(false);
   }

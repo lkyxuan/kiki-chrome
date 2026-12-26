@@ -4,6 +4,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import * as page from "../src/page.js";
 import * as bar from "../src/bar.js";
+import { mousePath } from "../src/protocol.js";
 
 test("injected functions are self-contained", () => {
   for (const [name, fn] of Object.entries({ ...page, ...bar })) {
@@ -265,18 +266,31 @@ test("finds Cloudflare's check: the whole page, a box in a form, passed or not, 
     assert.equal((await see(form("", '<div style="position:fixed;inset:0"></div>'))).covered, true);
   }));
 
-test("the resting mouse goes a short way off, keeps off links, and stays on a button it rests on", (t) =>
+test("the resting mouse goes a short way off, keeps off links all the way, and stays on a button it rests on", (t) =>
   withPage(t, "", async (p) => {
-    const spots = (from) => p.evaluate(`Array.from({ length: 60 }, () => { const s = (${page.driftSpot.toString()})(${JSON.stringify(from)}); return { ...s, on: document.elementFromPoint(s.to.x, s.to.y).tagName }; })`);
-    const step = (s) => Math.hypot(s.to.x - s.from.x, s.to.y - s.from.y);
-    await p.setContent(`<body style="margin:0;height:3000px"><a href="#" style="position:absolute;left:0;top:300px;width:100%;height:60px">link</a><button style="position:absolute;left:500px;top:500px;width:100px;height:40px">menu</button>`);
-    for (const from of [null, { x: 600, y: 250 }, { x: 5000, y: 5000 }]) {
-      for (const s of await spots(from)) {
-        assert.ok(!["A", "BUTTON"].includes(s.on), s.on);
-        assert.ok(step(s) >= 10 && step(s) <= 141 && s.to.x > 0 && s.to.x < s.vw && s.to.y >= 64 && s.to.y < s.vh, JSON.stringify(s));
+    const ask = (from, paths) => p.evaluate(`(${page.driftSpot.toString()})(${JSON.stringify(from)}, ${JSON.stringify(paths)})`);
+    const step = (from, to) => Math.hypot(to.x - from.x, to.y - from.y);
+    const LINK = '<a href="#" style="position:absolute;left:0;top:300px;width:100%;height:60px">link</a>';
+    await p.setContent(`<body style="margin:0;height:3000px">${LINK}<button style="position:absolute;left:500px;top:500px;width:100px;height:40px">menu</button>`);
+    const tag = (at) => p.evaluate(({ x, y }) => document.elementFromPoint(x, y).tagName, at);
+    for (const at of [null, { x: 600, y: 250 }, { x: 5000, y: 5000 }]) {
+      const { from, to } = await ask(at);
+      assert.equal(to.length, 8);
+      for (const s of to) {
+        assert.ok(!["A", "BUTTON"].includes(await tag(s)));
+        assert.ok(step(from, s) >= 10 && step(from, s) <= 141 && s.y >= 64, JSON.stringify(s));
       }
     }
-    for (const s of await spots({ x: 502, y: 538 })) assert.ok(s.on === "BUTTON" && step(s) >= 2, JSON.stringify(s));
-    await p.setContent(`<a href="#" style="position:fixed;inset:0">everything is a link</a>`);
-    for (const s of await spots(null)) assert.ok(step(s) > 0, "still moves");
+    // a straight line passes above the link, but the curve the mouse takes dips into it
+    const from = { x: 200, y: 290 }, dips = mousePath(from, { x: 340, y: 290 }, () => 0.99), away = mousePath(from, { x: 340, y: 200 }, () => 0.5);
+    assert.ok(dips.some((pt) => pt.y > 300));
+    assert.equal((await ask(from, [dips, away])).path, 1);
+    assert.equal((await ask(from, [dips])).path, -1);
+    const onButton = { x: 502, y: 538 }, held = await ask(onButton);
+    assert.ok(held.to.length > 0);
+    for (const s of held.to) assert.equal(await tag(s), "BUTTON");
+    assert.equal((await ask(onButton, [[{ x: 502, y: 545 }, { x: 510, y: 530 }], [{ x: 510, y: 530 }]])).path, 1, "leaving it on the way counts too");
+    await p.setContent('<a href="#" style="position:fixed;inset:0">everything is a link</a>');
+    const full = await ask(null);
+    assert.ok(!full.to.length && step(full.from, full.few) > 0, "still moves");
   }));
