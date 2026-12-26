@@ -87,6 +87,15 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     check("no moves while the user is in the Kiki window", (await see("?b")).moves === u1.moves);
     await sw.evaluate(async (id) => chrome.windows.update(id, { focused: true }), before);
     check("and on again once they left it", await until(async () => (await see("?b")).moves > u1.moves));
+    // they come in just as a move begins (looking up the window is made to do it): it is called off
+    await sleep(1_000); // the move just seen has ended
+    const both = async () => (await see("?a")).moves + (await see("?b")).moves; // whichever of the two is next
+    const moves = await both();
+    await sw.evaluate((id) => { const get = chrome.windows.get; chrome.windows.get = async (w, ...a) => { const r = await get.call(chrome.windows, w, ...a); if (w !== id) return r; chrome.windows.get = get; await chrome.windows.update(id, { focused: true }); await new Promise((r) => setTimeout(r, 300)); globalThis.cameIn = true; return r; }; }, win);
+    const met = await until(() => sw.evaluate(() => globalThis.cameIn === true));
+    await sleep(1_000);
+    check("called off when the user comes in half-way", met && (await both()) <= moves + 1, { moves, now: await both() });
+    await sw.evaluate(async (id) => chrome.windows.update(id, { focused: true }), before);
   }
 
   // stopped: no more moves

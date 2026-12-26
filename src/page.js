@@ -549,8 +549,8 @@ export function cursorCheck(start, ref) {
  * Where the mouse may go next while Kiki rests (`from`: where it is, null when it has not been in this page yet):
  * a short way off and never onto a link or button, which could open something over the page. Resting on one already
  * (Kiki just opened a menu there), it stays on it, or the menu may close.
- * Asked twice: first for some spots (`to`; `few` is a move of a few pixels for when there is no room), then with the
- * `paths` the mouse would really take there, curves and all: `path` is the first that keeps to this the whole way.
+ * Asked twice: first for some spots (`to`), then with the
+ * `paths` the mouse would really take there, curves and all: `path` is the first that keeps to this the whole way (-1: none, better not to move).
  */
 export function driftSpot(from, paths) {
   const w = innerWidth, h = innerHeight, m = 8;
@@ -569,7 +569,7 @@ export function driftSpot(from, paths) {
     let start = from && from.x < w && from.y < h ? from : null;
     const fresh = !start;
     for (let i = 0; fresh && i < 12 && (!start || live(start)); i++) start = { x: rand(w * 0.25, w * 0.75), y: rand(Math.max(top, h * 0.3), h * 0.75) };
-    const on = fresh ? null : live(start);
+    const on = live(start); // when all of the page is one link, the mouse stays on that
     if (paths) return { path: paths.findIndex((p) => p.every((pt) => live(pt) === on)) };
     const to = [];
     if (on) {
@@ -580,12 +580,12 @@ export function driftSpot(from, paths) {
       }
     } else {
       for (let i = 0; i < 48 && to.length < 8; i++) {
-        const a = rand(0, Math.PI * 2), d = rand(30, 140);
+        const a = rand(0, Math.PI * 2), d = i < 24 ? rand(30, 140) : rand(4, 30); // little room: closer by
         const spot = { x: Math.min(w - m, Math.max(m, start.x + Math.cos(a) * d)), y: Math.min(h - m, Math.max(top, start.y + Math.sin(a) * d)) };
-        if (Math.hypot(spot.x - start.x, spot.y - start.y) >= 10 && !live(spot)) to.push(spot);
+        if (Math.hypot(spot.x - start.x, spot.y - start.y) >= 3 && !live(spot)) to.push(spot);
       }
     }
-    return { from: start, to, few: { x: start.x + (start.x > w / 2 ? -3 : 3), y: start.y + (start.y > h / 2 ? -2 : 2) } };
+    return { from: start, to };
   } finally {
     globalThis.__kikiBar?.through(false);
   }

@@ -476,6 +476,7 @@ async function moveMouse(goOn, tabId, to, view, path) {
 // sites only go on loading data while the mouse is on the page. Only in tabs Kiki used in the last DRIFT_FOR_MS, not
 // in a window the user is in, and any action or a stop ends it on the spot.
 const drifting = new Map(); // tabId -> timer of the next move
+const driftingIn = new Map(); // tabId -> its window, while the mouse is being moved
 function rest(tabId) {
   clearTimeout(drifting.get(tabId));
   drifting.set(tabId, setTimeout(() => drift(tabId).catch(() => {}), driftWait()));
@@ -492,22 +493,31 @@ async function drift(tabId) {
     goOn();
     const tab = await ownTab(tabId);
     here = true;
-    // the user is in this window (logging in there, say): their mouse, not ours
+    // the user is in this window (logging in there, say): their mouse, not ours. Also when they come in from now on
+    // (onFocusChanged below)
+    driftingIn.set(tabId, tab.windowId);
     if ((await chrome.windows.get(tab.windowId)).focused) return;
     const spot = await inPage(goOn, tabId, driftSpot, mouseAt.get(tabId) || null);
     if (!spot) return;
     const paths = spot.to.map((to) => mousePath(spot.from, to));
     const clear = await inPage(goOn, tabId, driftSpot, spot.from, paths);
-    const path = paths[clear?.path] || mousePath(spot.from, spot.few);
+    const path = paths[clear?.path];
+    if (!path) return;
     goOn();
     mouseAt.set(tabId, spot.from);
     await pastBar(tabId, path.at(-1), () => moveMouse(goOn, tabId, path.at(-1), undefined, path));
   } finally {
+    driftingIn.delete(tabId);
     // stopped: goes on after the next action, not by itself
     if (here && !over()) rest(tabId);
     else if (drifting.get(tabId) === mine) drifting.delete(tabId);
   }
 }
+
+// a new timer makes the move under way see that it is over
+chrome.windows.onFocusChanged.addListener((windowId) => {
+  for (const [tabId, id] of driftingIn) if (id === windowId) rest(tabId);
+});
 
 /** Move to a slightly random spot inside the element, pause, press, hold briefly, release. */
 async function mouseClick(goOn, tabId, box) {

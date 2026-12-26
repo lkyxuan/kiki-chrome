@@ -278,7 +278,7 @@ test("the resting mouse goes a short way off, keeps off links all the way, and s
       assert.equal(to.length, 8);
       for (const s of to) {
         assert.ok(!["A", "BUTTON"].includes(await tag(s)));
-        assert.ok(step(from, s) >= 10 && step(from, s) <= 141 && s.y >= 64, JSON.stringify(s));
+        assert.ok(step(from, s) >= 3 && step(from, s) <= 141 && s.y >= 64, JSON.stringify(s));
       }
     }
     // a straight line passes above the link, but the curve the mouse takes dips into it
@@ -292,5 +292,10 @@ test("the resting mouse goes a short way off, keeps off links all the way, and s
     assert.equal((await ask(onButton, [[{ x: 502, y: 545 }, { x: 510, y: 530 }], [{ x: 510, y: 530 }]])).path, 1, "leaving it on the way counts too");
     await p.setContent('<a href="#" style="position:fixed;inset:0">everything is a link</a>');
     const full = await ask(null);
-    assert.ok(!full.to.length && step(full.from, full.few) > 0, "still moves");
+    assert.ok(full.to.length > 0, "still moves");
+    // a control too small to move on: no spot at all rather than off it
+    await p.setContent('<button style="position:absolute;left:199px;top:199px;width:2px;height:2px;padding:0;border:0"></button>');
+    const small = await ask({ x: 200, y: 200 });
+    for (const s of small.to) assert.equal(await tag(s), "BUTTON");
+    assert.equal((await ask({ x: 200, y: 200 }, small.to.map((s) => mousePath({ x: 200, y: 200 }, s, () => 0.99)).concat([[{ x: 203, y: 202 }]]))).path, -1);
   }));
