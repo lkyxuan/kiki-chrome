@@ -965,20 +965,23 @@ const base64 = (bytes) => {
   return btoa(s);
 };
 
+const TOO_SLOW = "the file is coming in too slowly, gave up";
+
 async function download(goOn, p) {
+  const until = Date.now() + DOWNLOAD_START_MS + DOWNLOAD_BODY_MS; // Kiki stops waiting soon after
   const done = async (f, name = "") => {
     if (f.tooBig) throw new Error(TOO_BIG);
     const tab = await chrome.tabs.get(p.tabId);
     return { url: tab.url, from: f.from, name: name || f.name || fileName(f.from, f.disposition), mime: (f.type || "").split(";")[0].trim().toLowerCase(), size: f.size, data: f.data };
   };
-  if (p.url !== undefined) return done(await fetchFile(goOn, p.tabId, p.url));
+  if (p.url !== undefined) return done(await fetchFile(goOn, p.tabId, p.url, until));
   const at = await inPage(goOn, p.tabId, downloadTarget, p.ref ?? null, p.x ?? null, p.y ?? null);
   if (!at || at.error) throw new Error(at?.error || "nothing to download there");
-  if (at.press) return done(await pressForFile(goOn, p));
+  if (at.press) return done(await pressForFile(goOn, p, until));
   let why;
   for (const url of at.urls) {
     try {
-      return await done(await fetchFile(goOn, p.tabId, url, true), at.name);
+      return await done(await fetchFile(goOn, p.tabId, url, until, true), at.name);
     } catch (e) {
       goOn();
       why = e;
@@ -989,7 +992,7 @@ async function download(goOn, p) {
 }
 
 /** The bytes at an address, with the user's login. `shown`: the page already loaded it, so take exactly what it got. */
-async function fetchFile(goOn, tabId, url, shown = false) {
+async function fetchFile(goOn, tabId, url, until, shown = false) {
   if (shown && !/^data:/i.test(url)) {
     try {
       await cdp(goOn, tabId, "Page.enable");
@@ -1004,9 +1007,11 @@ async function fetchFile(goOn, tabId, url, shown = false) {
     }
   }
   let why = "";
+  const left = () => Math.max(1, until - Date.now()); // a server that goes quiet midway must not hold this tab's queue
   if (/^https?:/i.test(url)) {
     // from the extension: works across sites, with the user's cookies
     const stop = new AbortController();
+    const late = setTimeout(() => stop.abort(new Error(TOO_SLOW)), left());
     try {
       const r = await fetch(url, { credentials: "include", signal: stop.signal });
       const type = r.headers.get("content-type") || "", disposition = r.headers.get("content-disposition") || "";
@@ -1028,13 +1033,15 @@ async function fetchFile(goOn, tabId, url, shown = false) {
       goOn();
       why = String(e?.message || e);
     } finally {
+      clearTimeout(late);
       stop.abort();
     }
+    if (Date.now() >= until) throw new Error(TOO_SLOW);
   }
   // as the page would ask for it (sites that check where the request comes from), and blob: addresses only the page can read
   const tab = await chrome.tabs.get(tabId);
   if (!/^https?:/i.test(url) || new URL(url).origin === new URL(tab.url).origin) {
-    const f = await inPage(goOn, tabId, fetchInPage, url, DOWNLOAD_MAX);
+    const f = await inPage(goOn, tabId, fetchInPage, url, DOWNLOAD_MAX, left());
     if (f?.tooBig || (f?.data && isFile(f.status, f.type || "application/octet-stream", f.disposition))) return f;
     why ||= f?.error || "the page could not read it";
   }
@@ -1044,13 +1051,13 @@ async function fetchFile(goOn, tabId, url, shown = false) {
 // One at a time per tab, cleaning up included: two would take each other's file and leave the page's functions wrapped.
 const pressing = new Map(); // tabId -> queue
 chrome.tabs.onRemoved.addListener((tabId) => pressing.delete(tabId));
-function pressForFile(goOn, p) {
+function pressForFile(goOn, p, until) {
   if (!pressing.has(p.tabId)) pressing.set(p.tabId, queue());
-  return pressing.get(p.tabId)(() => pressAndCatch(goOn, p));
+  return pressing.get(p.tabId)(() => pressAndCatch(goOn, p, until));
 }
 
 /** Press a download button like a person would and catch the file the page hands over, before Chrome saves it anywhere. */
-async function pressAndCatch(goOn, p) {
+async function pressAndCatch(goOn, p, until) {
   const { tabId } = p;
   const key = `k${crypto.randomUUID().slice(0, 8)}`;
   const target = { tabId };
@@ -1108,7 +1115,7 @@ async function pressAndCatch(goOn, p) {
       await ready(goOn, tabId);
       if (failed) throw failed;
       if (taking) {
-        if (Date.now() > end + DOWNLOAD_BODY_MS) throw new Error("the file is coming in too slowly, gave up");
+        if (Date.now() > until) throw new Error(TOO_SLOW);
         continue;
       }
       const held = await inMain(heldBlob, key, /^blob:/.test(started || "") ? started : null, DOWNLOAD_MAX).catch(() => undefined);
@@ -1116,11 +1123,11 @@ async function pressAndCatch(goOn, p) {
       if (held) return held;
       if (/^https?:/.test(popped?.url || "")) {
         // a new tab holdBlobs could not keep in the page (opened blank first, another site): out of reach of what we listen to, ask for the same address
-        const f = await fetchFile(goOn, tabId, popped.url);
+        const f = await fetchFile(goOn, tabId, popped.url, until);
         await closeTab(popped.tabId).catch(() => {}); // the empty tab the file leaves behind; Chrome often closed it already
         return f;
       }
-      if (started && /^https?:/.test(started)) return await fetchFile(goOn, tabId, started);
+      if (started && /^https?:/.test(started)) return await fetchFile(goOn, tabId, started, until);
       if (Date.now() > end) throw new Error("pressed it, but the page handed over no file; look at the page: it may have opened a menu or another page first");
     }
     return got;

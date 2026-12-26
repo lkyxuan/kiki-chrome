@@ -211,9 +211,9 @@ export function downloadTarget(ref, x, y) {
 }
 
 /** Fetch an address as the page itself would (its login, blob: addresses) and hand back the bytes as base64. */
-export async function fetchInPage(url, max) {
+export async function fetchInPage(url, max, ms) {
   try {
-    const r = await fetch(url, { credentials: "include" });
+    const r = await fetch(url, { credentials: "include", signal: AbortSignal.timeout(ms) });
     // counted while it comes in: an endless answer must not be read to the end first
     const parts = [];
     let size = 0;
@@ -279,13 +279,38 @@ export function holdBlobs(key) {
     restore.push(() => f.remove());
     return key;
   };
+  // A page may forbid frames (its CSP): nothing was sent then, so ask once more in this very tab, where a file leaves the page as it is.
+  let blocked;
+  const toFrame = (u) => {
+    const at = new URL(u, document.baseURI).href;
+    blocked = { url: at, retry: () => open.call(window, at, "_self") };
+    return open.call(window, at, frame());
+  };
+  const onBlocked = (e) => {
+    const same = (u) => u.split(/[?#]/)[0];
+    if (!blocked || e.effectiveDirective !== "frame-src" || (same(e.blockedURI) !== same(blocked.url) && e.blockedURI !== new URL(blocked.url).origin)) return;
+    const { retry } = blocked;
+    blocked = undefined;
+    retry();
+  };
   window.open = function (u, name, ...more) {
-    return u && leaves(String(name || "_blank")) && ours(u) ? open.call(window, u, frame()) : open.call(this ?? window, u, name, ...more);
+    return u && leaves(String(name || "_blank")) && ours(u) ? toFrame(u) : open.call(this ?? window, u, name, ...more);
   };
   const route = (form, by) => {
     const on = by?.hasAttribute("formtarget") ? by : form, attr = on === form ? "target" : "formtarget", was = on.getAttribute(attr);
     const post = /^post$/i.test(by?.getAttribute("formmethod") || form.getAttribute("method") || "");
-    if (!leaves(was) || !(post || ours(by?.getAttribute("formaction") || form.getAttribute("action") || location.href))) return;
+    const url = new URL(by?.getAttribute("formaction") || form.getAttribute("action") || location.href, document.baseURI).href;
+    if (!leaves(was) || !(post || ours(url))) return;
+    blocked = {
+      url,
+      retry: () => {
+        on.setAttribute(attr, "_self");
+        if (!by) return submit.call(form);
+        // the page's own handlers already had their turn
+        window.addEventListener("submit", (e) => e.stopImmediatePropagation(), { capture: true, once: true });
+        form.requestSubmit(by);
+      },
+    };
     on.setAttribute(attr, frame());
     restore.push(() => on.setAttribute(attr, was));
   };
@@ -304,11 +329,12 @@ export function holdBlobs(key) {
       if (a.href.split("#")[0] === location.href.split("#")[0]) e.preventDefault();
     } else if (leaves(a.target) && ours(a.href)) {
       e.preventDefault();
-      open.call(window, a.href, frame());
+      toFrame(a.href);
     }
   };
   window.addEventListener("submit", onSubmit);
   window.addEventListener("click", onClick);
+  document.addEventListener("securitypolicyviolation", onBlocked);
   Object.defineProperty(window, key, {
     configurable: true,
     value: {
@@ -322,6 +348,7 @@ export function holdBlobs(key) {
         forms.submit = submit;
         window.removeEventListener("submit", onSubmit);
         window.removeEventListener("click", onClick);
+        document.removeEventListener("securitypolicyviolation", onBlocked);
         for (const back of restore) back();
         delete window[key];
       },

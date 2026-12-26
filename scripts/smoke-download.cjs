@@ -39,6 +39,7 @@ async function save(direct){const u=URL.createObjectURL(await (await fetch('/lar
     if (p === "/") return send("text/html; charset=utf-8", PAGE, { "set-cookie": "login=yes; SameSite=Lax" });
     // everything else needs the login, like ChatGPT's pictures (the other site only checks who asks)
     if (!/login=yes/.test(q.headers.cookie || "") && !q.headers.host.startsWith("localhost")) return send("text/html", "<title>Log in</title>");
+    if (p === "/strict") return send("text/html; charset=utf-8", `<form method=post action="/export" target=_blank onsubmit="n=(window.n||0)+1"><button name=kind value=zip>导出</button></form><form method=post action="/export" target=_blank id=f2><input type=hidden name=kind value=zip></form><button onclick="f2.submit()">代码导出</button><a href="/once?c" target=_blank>一次性链接</a><button onclick="window.open('/once?d')">一次性窗口</button>`, { "content-security-policy": "frame-src 'none'" });
     if (p === "/pic.png") return send("image/png", SMALL);
     if (p === "/large.png") return send("image/png", LARGE);
     if (p === "/v.mp4") return send("video/mp4", VIDEO);
@@ -79,10 +80,10 @@ async function save(direct){const u=URL.createObjectURL(await (await fetch('/lar
   const pic = (name) => snap.images.find((i) => i.name === name).ref;
   const btn = (name) => snap.elements.find((e) => e.name === name).ref;
   const brief = (r) => ({ ...r, result: r.result && { ...r.result, data: r.result.data?.length } });
-  const same = async (what, params, want, name) => {
+  const same = async (what, params, want, name, at = "http://127.0.0.1:8731/") => {
     const r = await call("download", { tabId, ...params });
     const got = r.ok && Buffer.from(r.result.data, "base64");
-    check(what, r.ok && got.equals(want) && r.result.size === want.length && (name === undefined || r.result.name === name) && r.result.url === "http://127.0.0.1:8731/", brief(r));
+    check(what, r.ok && got.equals(want) && r.result.size === want.length && (name === undefined || r.result.name === name) && r.result.url === at, brief(r));
   };
   await same("a picture behind a login", { ref: pic("登录图") }, SMALL, "pic.png");
   await same("a picture from another site", { ref: pic("别站图") }, SMALL);
@@ -105,6 +106,13 @@ async function save(direct){const u=URL.createObjectURL(await (await fetch('/lar
   await same("a form posted to a new tab by code", { ref: btn("代码导出") }, ZIP, "export.zip");
   await same("a link that works once, in a new tab", { ref: btn("一次性链接") }, ZIP, "once.zip");
   await same("a window opened on an address that works once", { ref: btn("一次性窗口") }, ZIP, "once.zip");
+  const strict = (await call("open", { url: "http://127.0.0.1:8731/strict" })).result.tabId;
+  const there = (await call("snapshot", { tabId: strict })).result.elements;
+  for (const [name, file] of [["导出", "export.zip"], ["代码导出", "export.zip"], ["一次性链接", "once.zip"], ["一次性窗口", "once.zip"]])
+    await same(`a page that forbids frames: ${name}`, { tabId: strict, ref: there.find((e) => e.name === name).ref }, ZIP, file, "http://127.0.0.1:8731/strict");
+  const heard = (await call("eval", { tabId: strict, expression: "n===1 && [...document.forms].every(f=>f.target==='_blank')" })).result.value;
+  check("its own handlers ran once and its forms are as they were", heard === true, heard);
+  await call("close", { tabId: strict });
   const two = await Promise.all([call("download", { tabId, ref: btn("造好就扔") }), call("download", { tabId, ref: btn("附件下载") })]);
   check("two at once on one tab: each gets its own file", two.every((r) => r.ok) && Buffer.from(two[0].result.data, "base64").equals(LARGE) && Buffer.from(two[1].result.data, "base64").equals(ZIP), two.map(brief));
   await call("eval", { tabId, expression: "document.getElementById('over').scrollIntoView({block:'center'})" });
