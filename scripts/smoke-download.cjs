@@ -33,6 +33,7 @@ const PAGE = `<!doctype html><title>Files</title><style>img,video{width:200px;he
 <script>fetch('/pic.png').then(r=>r.blob()).then(x=>b.src=URL.createObjectURL(x));
 let made,early;fetch('/large.png').then(r=>r.blob()).then(x=>early=URL.createObjectURL(x));fetch('/large.png').then(r=>r.blob()).then(x=>made=URL.createObjectURL(x));
 function later(a){if(a.href.startsWith('blob:'))return;setTimeout(()=>{a.href=made;a.click()},600)}
+HTMLAnchorElement.prototype.dispatchEvent=function(e){return EventTarget.prototype.dispatchEvent.call(this,e)}; // a page with its own version
 window.native=[window.open,HTMLFormElement.prototype.submit,URL.createObjectURL,HTMLAnchorElement.prototype.click,HTMLAnchorElement.prototype.dispatchEvent];
 async function save(direct){const u=URL.createObjectURL(await (await fetch('/large.png')).blob());const a=document.createElement('a');a.href=u;a.download='成品.png';direct?a.click():a.dispatchEvent(new MouseEvent('click'));URL.revokeObjectURL(u)}</script>`;
 
@@ -152,7 +153,7 @@ async function save(direct){const u=URL.createObjectURL(await (await fetch('/lar
   check("too big is refused", !huge.ok && /larger than 40 MB/.test(huge.error), brief(huge));
   const none = await call("download", { tabId, ref: btn("什么都不给") });
   check("a button that gives nothing says so", !none.ok && /handed over no file/.test(none.error), brief(none));
-  const back = (await call("eval", { tabId, expression: "native[0]===window.open && native[1]===HTMLFormElement.prototype.submit && [...document.forms].every(f=>f.target==='_blank') && !document.querySelector('iframe[name^=k]') && native[2]===URL.createObjectURL && native[3]===HTMLAnchorElement.prototype.click && native[4]===HTMLAnchorElement.prototype.dispatchEvent && !Object.hasOwn(HTMLAnchorElement.prototype,'dispatchEvent') && !Object.getOwnPropertyNames(window).some(k=>/^k[0-9a-f]{8}$/.test(k))" })).result.value;
+  const back = (await call("eval", { tabId, expression: "native[0]===window.open && native[1]===HTMLFormElement.prototype.submit && [...document.forms].every(f=>f.target==='_blank') && !document.querySelector('iframe[name^=k]') && native[2]===URL.createObjectURL && native[3]===HTMLAnchorElement.prototype.click && native[4]===HTMLAnchorElement.prototype.dispatchEvent && Object.hasOwn(HTMLAnchorElement.prototype,'dispatchEvent') && !Object.hasOwn(HTMLAnchorElement.prototype,'click') && !Object.getOwnPropertyNames(window).some(k=>/^k[0-9a-f]{8}$/.test(k))" })).result.value;
   check("the page is put back as it was", back === true, back);
   const tabs = (await call("tabs")).result.tabs;
   check("no empty tab left behind, the page is still there", tabs.length === 1 && tabs[0].url === "http://127.0.0.1:8731/", tabs);

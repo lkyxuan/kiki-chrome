@@ -251,6 +251,11 @@ export function holdBlobs(key) {
   const kept = new Map(), clicked = [];
   const make = URL.createObjectURL, proto = HTMLAnchorElement.prototype, click = proto.click, send = proto.dispatchEvent;
   const open = window.open, forms = HTMLFormElement.prototype, submit = forms.submit, restore = [];
+  // put back exactly as found: the page's own version, or nothing where it was only inherited
+  for (const [o, name] of [[URL, "createObjectURL"], [proto, "click"], [proto, "dispatchEvent"], [window, "open"], [forms, "submit"]]) {
+    const was = Object.getOwnPropertyDescriptor(o, name);
+    restore.push(() => (was ? Object.defineProperty(o, name, was) : delete o[name]));
+  }
   URL.createObjectURL = function createObjectURL(o) {
     const u = make.call(URL, o);
     if (o instanceof Blob) kept.set(u, o);
@@ -345,11 +350,6 @@ export function holdBlobs(key) {
       clicked,
       kept,
       undo() {
-        URL.createObjectURL = make;
-        proto.click = click;
-        delete proto.dispatchEvent;
-        window.open = open;
-        forms.submit = submit;
         window.removeEventListener("submit", onSubmit);
         window.removeEventListener("click", onClick);
         document.removeEventListener("securitypolicyviolation", onBlocked);
