@@ -336,7 +336,10 @@ addEventListener("click",e=>{seen.trusted&&=e.isTrusted},true);</script>`;
   // the same in the middle of typing that has gone on for longer than "recently used" (the clock is moved, not waited for)
   states.length = 0;
   const busy = (await call("open", { url: "http://127.0.0.1:8711/?busy" })).result.tabId;
-  const long = call("type", { tabId: busy, ref: (await call("snapshot", { tabId: busy })).result.elements.find((e) => e.name === "写点什么").ref, text: LONG });
+  const read = await call("snapshot", { tabId: busy });
+  // once in CI this page had not loaded after 30 s: say what Chrome shows when it happens again
+  if (!read.ok) throw new Error(`could not read the page: ${JSON.stringify({ read, tab: await sw.evaluate((id) => chrome.tabs.get(id).catch(String), busy) })}`);
+  const long = call("type", { tabId: busy, ref: read.result.elements.find((e) => e.name === "写点什么").ref, text: LONG });
   await until0(async () => (await sw.evaluate(async (id) => (await chrome.scripting.executeScript({ target: { tabId: id }, func: () => document.getElementById("t").value }))[0].result, busy)).length > 3);
   await sw.evaluate((id) => { const real = Date.now; Date.now = () => real() + 60_000; setTimeout(() => (Date.now = real), 1500); return chrome.tabs.remove(id); }, busy);
   const lost = await long;

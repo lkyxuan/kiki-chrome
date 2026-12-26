@@ -1,8 +1,8 @@
 // Service worker: keeps one WebSocket to Kiki on this Mac and runs the actions Kiki sends,
 // only inside tabs this extension opened and the tabs those popped up.
-import { ACTIONS, CALL_BUDGET_MS, CHALLENGE_MS, CHALLENGE_NOTE, DEBUGGER_IDLE_MS, DEFAULT_SERVER, DOWNLOAD_BODY_MS, DOWNLOAD_MAX, DOWNLOAD_PAGE_MS, DOWNLOAD_START_MS, GROUP_TITLE, HEARTBEAT_MS, KEEP_RECENT_MS, MAX_TABS, SHOT_WAIT_MS, STOPPED, TOO_BIG, WORKING_MS, backoff, challengeStep, charKeyEvent, clickPoint, closeMeansStop, fail, fileName, headerOf, hello, isFile, keyEvent, mousePath, ok, newInstallId, openerPath, parseCall, typingPlan, validName } from "./protocol.js";
+import { ACTIONS, CALL_BUDGET_MS, CHALLENGE_MS, CHALLENGE_NOTE, DEBUGGER_IDLE_MS, DEFAULT_SERVER, DOWNLOAD_BODY_MS, DOWNLOAD_MAX, DOWNLOAD_PAGE_MS, DOWNLOAD_START_MS, DRIFT_FOR_MS, GROUP_TITLE, HEARTBEAT_MS, KEEP_RECENT_MS, MAX_TABS, SHOT_WAIT_MS, STOPPED, TOO_BIG, WORKING_MS, backoff, challengeStep, charKeyEvent, clickPoint, closeMeansStop, driftWait, fail, fileName, headerOf, hello, isFile, keyEvent, mousePath, ok, newInstallId, openerPath, parseCall, typingPlan, validName } from "./protocol.js";
 import { barAway, drawBar } from "./bar.js";
-import { challengeBox, cursorCheck, deepQuery, downloadTarget, fetchInPage, findChallenge, findText, heldBlob, holdBlobs, keepBlobs, locate, markRef, pointInfo, putFiles, releaseBlobs, snapshotPage, unmarkRef } from "./page.js";
+import { challengeBox, cursorCheck, deepQuery, downloadTarget, driftSpot, fetchInPage, findChallenge, findText, heldBlob, holdBlobs, keepBlobs, locate, markRef, pointInfo, putFiles, releaseBlobs, snapshotPage, unmarkRef } from "./page.js";
 
 const VERSION = chrome.runtime.getManifest().version;
 let ws = null;
@@ -360,6 +360,8 @@ chrome.webNavigation.onCreatedNavigationTarget.addListener(({ tabId, sourceTabId
 
 chrome.tabs.onRemoved.addListener((tabId) => {
   bars.delete(tabId);
+  clearTimeout(drifting.get(tabId));
+  drifting.delete(tabId);
   // taken now: by the time the queue gets here, the action that lost its tab has ended and is no longer running
   const was = { byKiki: closing.delete(tabId), running: running.get(tabId) || 0, lastUsed: lastUsed.get(tabId) };
   lastUsed.delete(tabId);
@@ -390,6 +392,7 @@ function waitLoaded(tabId, ms = 30_000) {
 // ---------- debugger (real clicks, typing, uploads, screenshots) ----------
 
 const attached = new Map(); // tabId -> idle timer
+const attaching = new Map(); // tabId -> being put on right now: an action may come in while the resting mouse does it
 
 async function cdp(goOn, tabId, method, params = {}) {
   await ready(goOn, tabId);
@@ -399,16 +402,21 @@ async function cdp(goOn, tabId, method, params = {}) {
 /** The debugger is on this tab, and stays for another while. */
 async function ready(goOn, tabId) {
   goOn();
-  if (!attached.has(tabId)) {
-    await chrome.debugger.attach({ tabId }, "1.3");
-    attached.set(tabId, setTimeout(() => detach(tabId), DEBUGGER_IDLE_MS));
-    if (stopped) detach(tabId); // stopped while it was attaching
+  if (!attached.has(tabId) || attaching.has(tabId)) {
+    if (!attaching.has(tabId)) attaching.set(tabId, attach(tabId).finally(() => attaching.delete(tabId)));
+    await attaching.get(tabId);
     goOn();
-    // Kiki's windows sit behind the user's: let the page behave as if it had focus (focus events, :focus, hasFocus)
-    await chrome.debugger.sendCommand({ tabId }, "Emulation.setFocusEmulationEnabled", { enabled: true }).catch(() => {});
   }
   clearTimeout(attached.get(tabId));
   attached.set(tabId, setTimeout(() => detach(tabId), DEBUGGER_IDLE_MS));
+}
+
+async function attach(tabId) {
+  await chrome.debugger.attach({ tabId }, "1.3");
+  attached.set(tabId, setTimeout(() => detach(tabId), DEBUGGER_IDLE_MS));
+  if (stopped) return detach(tabId); // stopped while it was attaching
+  // Kiki's windows sit behind the user's: let the page behave as if it had focus (focus events, :focus, hasFocus)
+  await chrome.debugger.sendCommand({ tabId }, "Emulation.setFocusEmulationEnabled", { enabled: true }).catch(() => {});
 }
 
 function detach(tabId) {
@@ -451,18 +459,65 @@ const between = (lo, hi) => lo + Math.round(Math.random() * (hi - lo));
 const mouseAt = new Map(); // tabId -> { x, y }
 
 /** Glide the mouse to `to` along a curved path, like a hand would. */
-async function moveMouse(goOn, tabId, to, view) {
+async function moveMouse(goOn, tabId, to, view, path) {
   const from = mouseAt.get(tabId) || { x: between(0, view?.vw || 800), y: between(0, view?.vh || 600) };
   await ready(goOn, tabId);
-  for (const pt of mousePath(from, to)) {
+  for (const pt of path || mousePath(from, to)) {
     if (pt.wait) await sleep(pt.wait);
     goOn();
     // Not waiting for each: a page behind another tab answers only when Chrome next paints it, about once a second,
     // so a glide took ten. They stay in order, and the press that follows is waited for.
     chrome.debugger.sendCommand({ tabId }, "Input.dispatchMouseEvent", { type: "mouseMoved", x: pt.x, y: pt.y }).catch(() => {});
+    mouseAt.set(tabId, { x: pt.x, y: pt.y }); // the resting mouse may be broken off half-way
   }
-  mouseAt.set(tabId, { x: to.x, y: to.y });
 }
+
+// While Kiki rests between two actions the mouse moves a little every 5-10 s (never a press, a scroll or a key): some
+// sites only go on loading data while the mouse is on the page. Only in tabs Kiki used in the last DRIFT_FOR_MS, not
+// in a window the user is in, and any action or a stop ends it on the spot.
+const drifting = new Map(); // tabId -> timer of the next move
+const driftingIn = new Map(); // tabId -> its window, while the mouse is being moved
+function rest(tabId) {
+  clearTimeout(drifting.get(tabId));
+  drifting.set(tabId, setTimeout(() => drift(tabId).catch(() => {}), driftWait()));
+}
+
+async function drift(tabId) {
+  const mine = drifting.get(tabId);
+  const over = () => stopped || running.has(tabId) || drifting.get(tabId) !== mine || !(Date.now() - (lastUsed.get(tabId) ?? 0) < DRIFT_FOR_MS);
+  const goOn = () => {
+    if (over()) throw new Error("no longer resting");
+  };
+  let here = false;
+  try {
+    goOn();
+    const tab = await ownTab(tabId);
+    here = true;
+    // the user is in this window (logging in there, say): their mouse, not ours. Also when they come in from now on
+    // (onFocusChanged below)
+    driftingIn.set(tabId, tab.windowId);
+    if ((await chrome.windows.get(tab.windowId)).focused) return;
+    const spot = await inPage(goOn, tabId, driftSpot, mouseAt.get(tabId) || null);
+    if (!spot) return;
+    const paths = spot.to.map((to) => mousePath(spot.from, to));
+    const clear = await inPage(goOn, tabId, driftSpot, spot.from, paths);
+    const path = paths[clear?.path];
+    if (!path) return;
+    goOn();
+    mouseAt.set(tabId, spot.from);
+    await pastBar(tabId, path.at(-1), () => moveMouse(goOn, tabId, path.at(-1), undefined, path));
+  } finally {
+    driftingIn.delete(tabId);
+    // stopped: goes on after the next action, not by itself
+    if (here && !over()) rest(tabId);
+    else if (drifting.get(tabId) === mine) drifting.delete(tabId);
+  }
+}
+
+// a new timer makes the move under way see that it is over
+chrome.windows.onFocusChanged.addListener((windowId) => {
+  for (const [tabId, id] of driftingIn) if (id === windowId) rest(tabId);
+});
 
 /** Move to a slightly random spot inside the element, pause, press, hold briefly, release. */
 async function mouseClick(goOn, tabId, box) {
@@ -736,6 +791,7 @@ async function run(action, p, goOn) {
       if (running.get(id) > 1) running.set(id, running.get(id) - 1);
       else running.delete(id);
       if (bars.has(id)) showBar(id, { busy: running.has(id) });
+      if (!running.has(id) && action !== "close") rest(id);
     }
   }
   return act(action, p, goOn);
@@ -818,6 +874,7 @@ async function act(action, p, goOn) {
       } finally {
         lastUsed.set(tab.id, Date.now());
         if (bars.has(tab.id)) showBar(tab.id, { busy: running.has(tab.id) });
+        rest(tab.id);
       }
     }
     case "navigate": {

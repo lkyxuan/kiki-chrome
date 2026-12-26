@@ -279,6 +279,11 @@ export function mousePath(from, to, rand = Math.random) {
   return pts;
 }
 
+// Between Kiki's actions the mouse keeps moving a little in the page, or sites that only load data while the mouse is on
+// them (live prices, for one) go quiet while Kiki is thinking.
+export const DRIFT_FOR_MS = 5 * 60_000; // this long after Kiki's last action in a tab; then it is left alone
+export const driftWait = (rand = Math.random) => 5_000 + Math.round(rand() * 5_000);
+
 /** Typing has to finish inside Kiki's 60 s per-call timeout; keep well under it. */
 export const TYPING_BUDGET_MS = 40_000;
 

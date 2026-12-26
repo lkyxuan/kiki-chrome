@@ -4,6 +4,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import * as page from "../src/page.js";
 import * as bar from "../src/bar.js";
+import { mousePath } from "../src/protocol.js";
 
 test("injected functions are self-contained", () => {
   for (const [name, fn] of Object.entries({ ...page, ...bar })) {
@@ -263,4 +264,48 @@ test("finds Cloudflare's check: the whole page, a box in a form, passed or not, 
     assert.equal((await see(form("token"))).passed, true);
     assert.equal((await see(frame())).passed, null, "no answer on the page");
     assert.equal((await see(form("", '<div style="position:fixed;inset:0"></div>'))).covered, true);
+  }));
+
+test("the resting mouse goes a short way off, keeps off links all the way, and stays on a button it rests on", (t) =>
+  withPage(t, "", async (p) => {
+    const ask = (from, paths) => p.evaluate(`(${page.driftSpot.toString()})(${JSON.stringify(from)}, ${JSON.stringify(paths)})`);
+    const step = (from, to) => Math.hypot(to.x - from.x, to.y - from.y);
+    const LINK = '<a href="#" style="position:absolute;left:0;top:300px;width:100%;height:60px">link</a>';
+    await p.setContent(`<body style="margin:0;height:3000px">${LINK}<button style="position:absolute;left:500px;top:500px;width:100px;height:40px">menu</button>`);
+    const tag = (at) => p.evaluate(({ x, y }) => document.elementFromPoint(x, y).tagName, at);
+    for (const at of [null, { x: 600, y: 250 }, { x: 5000, y: 5000 }]) {
+      const { from, to } = await ask(at);
+      assert.equal(to.length, 8);
+      for (const s of to) {
+        assert.ok(!["A", "BUTTON"].includes(await tag(s)));
+        assert.ok(step(from, s) >= 3 && step(from, s) <= 141 && s.y >= 64, JSON.stringify(s));
+      }
+    }
+    // a straight line passes above the link, but the curve the mouse takes dips into it
+    const from = { x: 200, y: 290 }, dips = mousePath(from, { x: 340, y: 290 }, () => 0.99), away = mousePath(from, { x: 340, y: 200 }, () => 0.5);
+    assert.ok(dips.some((pt) => pt.y > 300));
+    assert.equal((await ask(from, [dips, away])).path, 1);
+    assert.equal((await ask(from, [dips])).path, -1);
+    const onButton = { x: 502, y: 538 }, held = await ask(onButton);
+    assert.ok(held.to.length > 0);
+    for (const s of held.to) assert.equal(await tag(s), "BUTTON");
+    assert.equal((await ask(onButton, [[{ x: 502, y: 545 }, { x: 510, y: 530 }], [{ x: 510, y: 530 }]])).path, 1, "leaving it on the way counts too");
+    await p.setContent('<a href="#" style="position:fixed;inset:0">everything is a link</a>');
+    const full = await ask(null);
+    assert.ok(full.to.length > 0, "still moves");
+    // frames can't be looked into: not entered, and only the smallest moves inside one
+    await p.setContent('<body style="margin:0"><iframe srcdoc="<a href=#>x</a>" style="position:absolute;left:0;top:300px;width:600px;height:300px;border:0"></iframe>');
+    assert.equal((await ask({ x: 300, y: 250 }, [[{ x: 300, y: 320 }], [{ x: 300, y: 240 }]])).path, 1);
+    const inFrame = await ask({ x: 300, y: 450 });
+    assert.ok(inFrame.to.length > 0 && inFrame.to.every((s) => step(inFrame.from, s) < 9));
+    // a button made of a custom element: what is inside its shadow root is still that button
+    await p.setContent('<x-b role="button" style="position:absolute;left:300px;top:300px"><template shadowrootmode="open"><div style="width:200px;height:60px">menu</div></template></x-b>');
+    await p.evaluate(() => { const b = document.querySelector("x-b"); if (!b.shadowRoot) b.attachShadow({ mode: "open" }).innerHTML = '<div style="width:200px;height:60px">menu</div>'; });
+    assert.equal((await ask({ x: 400, y: 250 }, [[{ x: 400, y: 330 }], [{ x: 400, y: 240 }]])).path, 1, "not onto it");
+    assert.equal((await ask({ x: 400, y: 330 }, [[{ x: 400, y: 250 }], [{ x: 410, y: 330 }]])).path, 1, "nor off it");
+    // a control too small to move on: no spot at all rather than off it
+    await p.setContent('<button style="position:absolute;left:199px;top:199px;width:2px;height:2px;padding:0;border:0"></button>');
+    const small = await ask({ x: 200, y: 200 });
+    for (const s of small.to) assert.equal(await tag(s), "BUTTON");
+    assert.equal((await ask({ x: 200, y: 200 }, small.to.map((s) => mousePath({ x: 200, y: 200 }, s, () => 0.99)).concat([[{ x: 203, y: 202 }]]))).path, -1);
   }));
