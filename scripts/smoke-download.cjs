@@ -18,7 +18,7 @@ const PAGE = `<!doctype html><title>Files</title><style>img,video{width:200px;he
 <img alt="小图标" src="/pic.png?4" style="width:20px;height:20px"><video aria-label="短片" src="/v.mp4"></video>
 <div style="position:relative;width:200px;height:150px" id=over><img alt="盖住的" src="/pic.png?5"><div style="position:absolute;inset:0"></div><button style="position:absolute;right:4px;top:4px;width:30px;height:30px" aria-label="角上下载" onclick="location.href='/file.zip'"></button></div>
 <button onclick="location.href='/file.zip'">附件下载</button><button onclick="save(true)">造好就扔</button><button onclick="save(false)">用事件点</button>
-<button onclick="window.open('/file.zip')">新窗口下载</button><button onclick="const i=document.createElement('iframe');i.src='/file.zip';document.body.append(i)">框里下载</button>
+<button onclick="window.open('/file.zip')">新窗口下载</button><button onclick="const w=window.open('');setTimeout(()=>w.location.href='/file.zip',800)">先开空窗口</button><img alt="只写了大图" src="/pic.png?6" srcset="/large.png 2x"><button onclick="const i=document.createElement('iframe');i.src='/file.zip';document.body.append(i)">框里下载</button>
 <button onclick="const a=document.createElement('a');a.href='/large.png';a.download='大图.png';setTimeout(()=>a.click(),1500)">等一会儿才给</button>
 <button onclick="this.dataset.n=1">什么都不给</button><button onclick="location.href='/huge'">太大的</button><a href="/doc.pdf">看文档</a>
 <script>fetch('/pic.png').then(r=>r.blob()).then(x=>b.src=URL.createObjectURL(x));
@@ -59,7 +59,7 @@ async function save(direct){const u=URL.createObjectURL(await (await fetch('/lar
   const { tabId } = (await call("open", { url: "http://127.0.0.1:8731/" })).result;
   await new Promise((r) => setTimeout(r, 800));
   const snap = (await call("snapshot", { tabId })).result;
-  check("snapshot lists content pictures and videos, not icons", JSON.stringify(snap.images?.map((i) => i.name)) === JSON.stringify(["登录图", "别站图", "有大图", "网页造的图", "短片", "盖住的"]) && snap.images[0].width === 200, snap.images);
+  check("snapshot lists content pictures and videos, not icons", JSON.stringify(snap.images?.map((i) => i.name)) === JSON.stringify(["登录图", "别站图", "有大图", "网页造的图", "短片", "盖住的", "只写了大图"]) && snap.images[0].width === 200, snap.images);
   const pic = (name) => snap.images.find((i) => i.name === name).ref;
   const btn = (name) => snap.elements.find((e) => e.name === name).ref;
   const brief = (r) => ({ ...r, result: r.result && { ...r.result, data: r.result.data?.length } });
@@ -81,6 +81,8 @@ async function save(direct){const u=URL.createObjectURL(await (await fetch('/lar
   await same("a button that downloads in a frame", { ref: btn("框里下载") }, ZIP, "文件.zip");
   await same("a button that takes a while", { ref: btn("等一会儿才给") }, LARGE);
   await same("a button that downloads in a new tab", { ref: btn("新窗口下载") }, ZIP, "文件.zip");
+  await same("a button that opens a blank tab first", { ref: btn("先开空窗口") }, ZIP, "文件.zip");
+  await same("the only version in srcset, larger than the one shown", { ref: pic("只写了大图") }, LARGE, "large.png");
   await call("eval", { tabId, expression: "document.getElementById('over').scrollIntoView({block:'center'})" });
   const at = JSON.parse((await call("eval", { tabId, expression: "(()=>{const r=document.getElementById('over').getBoundingClientRect();return JSON.stringify({x:r.x,y:r.y})})()" })).result.value);
   await same("a spot on a covered picture", { x: at.x + 60, y: at.y + 80 }, SMALL, "pic.png");

@@ -200,7 +200,7 @@ export function downloadTarget(ref, x, y) {
     const sets = [media.srcset, ...(media.parentElement?.tagName === "PICTURE" ? [...media.parentElement.querySelectorAll("source")].map((s) => s.srcset) : [])];
     const offers = sets.flatMap((s) => [...String(s || "").matchAll(/(\S*[^\s,])(?:\s+([\d.]+)([wx]))?\s*(?:,|$)/g)].map((m) => ({ url: m[1], size: Number(m[2] || 1) * (m[3] === "w" ? 1 : media.naturalWidth || 1) })));
     const best = offers.sort((a, b) => b.size - a.size)[0];
-    if (best && offers.length > 1) urls.push(new URL(best.url, document.baseURI).href);
+    if (best) urls.push(new URL(best.url, document.baseURI).href);
   }
   const shown = media.currentSrc || media.src;
   if (shown && !urls.includes(shown)) urls.push(shown);
@@ -212,8 +212,20 @@ export function downloadTarget(ref, x, y) {
 export async function fetchInPage(url, max) {
   try {
     const r = await fetch(url, { credentials: "include" });
-    const b = await r.blob();
-    if (b.size > max) return { tooBig: true };
+    // counted while it comes in: an endless answer must not be read to the end first
+    const parts = [];
+    let size = 0;
+    for (const reader = r.body?.getReader(); reader; ) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.length;
+      if (size > max) {
+        reader.cancel().catch(() => {});
+        return { tooBig: true };
+      }
+      parts.push(value);
+    }
+    const b = new Blob(parts, { type: r.headers.get("content-type") || "" });
     const data = await new Promise((res, rej) => {
       const f = new FileReader();
       f.onload = () => res(f.result.slice(f.result.indexOf(",") + 1));

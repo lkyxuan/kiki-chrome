@@ -1082,10 +1082,15 @@ async function pressForFile(goOn, p) {
     else if (method === "Page.downloadWillBegin") started ??= e.url;
   };
   const onPopped = (e) => {
-    if (e.sourceTabId === tabId) popped ??= e;
+    if (e.sourceTabId === tabId) popped ??= { tabId: e.tabId, url: e.url };
+  };
+  // often opened blank first, and sent to the file a moment later
+  const onGoing = (e) => {
+    if (popped && e.tabId === popped.tabId && e.frameId === 0) popped.url = e.url;
   };
   chrome.debugger.onEvent.addListener(onEvent);
   chrome.webNavigation.onCreatedNavigationTarget.addListener(onPopped);
+  chrome.webNavigation.onBeforeNavigate.addListener(onGoing);
   try {
     await cdp(goOn, tabId, "Page.enable");
     await cdp(goOn, tabId, "Fetch.enable", { patterns: [{ requestStage: "Response", resourceType: "Document" }] });
@@ -1111,6 +1116,7 @@ async function pressForFile(goOn, p) {
   } finally {
     chrome.debugger.onEvent.removeListener(onEvent);
     chrome.webNavigation.onCreatedNavigationTarget.removeListener(onPopped);
+    chrome.webNavigation.onBeforeNavigate.removeListener(onGoing);
     raw("Fetch.disable").catch(() => {});
     inMain(releaseBlobs, key).catch(() => {});
   }
