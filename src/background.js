@@ -997,11 +997,13 @@ async function fetchFile(goOn, tabId, url, until, shown = false) {
     try {
       await cdp(goOn, tabId, "Page.enable");
       const { frameTree } = await cdp(goOn, tabId, "Page.getResourceTree");
-      const { content, base64Encoded } = await cdp(goOn, tabId, "Page.getResourceContent", { frameId: frameTree.frame.id, url });
+      const got = await cdp(goOn, tabId, "Page.getResourceContent", { frameId: frameTree.frame.id, url });
       const type = frameTree.resources.find((r) => r.url === url)?.mimeType || "";
+      // Chrome hands an SVG over as text
+      const content = got.base64Encoded || !got.content ? got.content : base64(new TextEncoder().encode(got.content));
       const size = Math.floor((content.length * 3) / 4) - (content.endsWith("==") ? 2 : content.endsWith("=") ? 1 : 0);
-      if (base64Encoded && content && size > DOWNLOAD_MAX) return { tooBig: true };
-      if (base64Encoded && content) return { type, from: url, size, data: content };
+      if (content && size > DOWNLOAD_MAX) return { tooBig: true };
+      if (content) return { type, from: url, size, data: content };
     } catch {
       goOn(); // not kept in memory (a video, a larger version the page didn't load): fetch it
     }
