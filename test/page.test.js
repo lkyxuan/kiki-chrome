@@ -293,6 +293,16 @@ test("the resting mouse goes a short way off, keeps off links all the way, and s
     await p.setContent('<a href="#" style="position:fixed;inset:0">everything is a link</a>');
     const full = await ask(null);
     assert.ok(full.to.length > 0, "still moves");
+    // frames can't be looked into: not entered, and only the smallest moves inside one
+    await p.setContent('<body style="margin:0"><iframe srcdoc="<a href=#>x</a>" style="position:absolute;left:0;top:300px;width:600px;height:300px;border:0"></iframe>');
+    assert.equal((await ask({ x: 300, y: 250 }, [[{ x: 300, y: 320 }], [{ x: 300, y: 240 }]])).path, 1);
+    const inFrame = await ask({ x: 300, y: 450 });
+    assert.ok(inFrame.to.length > 0 && inFrame.to.every((s) => step(inFrame.from, s) < 9));
+    // a button made of a custom element: what is inside its shadow root is still that button
+    await p.setContent('<x-b role="button" style="position:absolute;left:300px;top:300px"><template shadowrootmode="open"><div style="width:200px;height:60px">menu</div></template></x-b>');
+    await p.evaluate(() => { const b = document.querySelector("x-b"); if (!b.shadowRoot) b.attachShadow({ mode: "open" }).innerHTML = '<div style="width:200px;height:60px">menu</div>'; });
+    assert.equal((await ask({ x: 400, y: 250 }, [[{ x: 400, y: 330 }], [{ x: 400, y: 240 }]])).path, 1, "not onto it");
+    assert.equal((await ask({ x: 400, y: 330 }, [[{ x: 400, y: 250 }], [{ x: 410, y: 330 }]])).path, 1, "nor off it");
     // a control too small to move on: no spot at all rather than off it
     await p.setContent('<button style="position:absolute;left:199px;top:199px;width:2px;height:2px;padding:0;border:0"></button>');
     const small = await ask({ x: 200, y: 200 });

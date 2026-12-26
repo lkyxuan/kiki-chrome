@@ -560,7 +560,13 @@ export function driftSpot(from, paths) {
   const live = ({ x, y }) => {
     let el = document.elementFromPoint(x, y);
     for (let inner; (inner = el?.shadowRoot?.elementFromPoint(x, y)) && inner !== el; ) el = inner;
-    return (el && (el.closest(LIVE) || (getComputedStyle(el).cursor === "pointer" ? el : null))) || null;
+    if (el?.matches("iframe,frame,object,embed")) return el; // no seeing what is in there: like one big button
+    const pointer = el && getComputedStyle(el).cursor === "pointer" ? el : null;
+    for (let e = el; e; e = e.getRootNode().host) {
+      const hit = e.closest(LIVE);
+      if (hit) return hit;
+    }
+    return pointer;
   };
   const rand = (lo, hi) => lo + Math.random() * (hi - lo);
   const near = (v, d, lo, hi) => rand(Math.max(lo, v - d), Math.min(hi, v + d));
@@ -573,9 +579,9 @@ export function driftSpot(from, paths) {
     if (paths) return { path: paths.findIndex((p) => p.every((pt) => live(pt) === on)) };
     const to = [];
     if (on) {
-      const r = on.getBoundingClientRect();
+      const r = on.getBoundingClientRect(), d = on.matches("iframe,frame,object,embed") ? 6 : 40;
       for (let i = 0; i < 24 && to.length < 8; i++) {
-        const spot = { x: near(start.x, 40, Math.max(0, r.left + 1), Math.min(w, r.right) - 1), y: near(start.y, 40, Math.max(0, r.top + 1), Math.min(h, r.bottom) - 1) };
+        const spot = { x: near(start.x, d, Math.max(0, r.left + 1), Math.min(w, r.right) - 1), y: near(start.y, d, Math.max(0, r.top + 1), Math.min(h, r.bottom) - 1) };
         if (Math.hypot(spot.x - start.x, spot.y - start.y) >= 2 && live(spot) === on) to.push(spot);
       }
     } else {
