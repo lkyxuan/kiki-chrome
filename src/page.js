@@ -188,7 +188,9 @@ export function downloadTarget(ref, x, y) {
   let control = null;
   for (let e = el; e && !control; e = host(e)) if (e.matches?.("a[href], button, [role=button], [role=link], [role=menuitem]")) control = e;
   const href = control?.tagName === "A" ? control.href : "";
-  if (href && !isMedia(el) && (control.hasAttribute("download") || /^(blob|data):/i.test(href) || (/^https?:/i.test(href) && /\.(png|jpe?g|gif|webp|avif|svg|bmp|tiff?|heic|mp4|mov|webm|mp3|wav|m4a|pdf|zip|csv|xlsx?|docx?|pptx?|txt|json|epub|dmg)$/i.test(new URL(href).pathname))))
+  // href="#" on a download link: the file is only made once it is pressed
+  const later = href.split("#")[0] === location.href.split("#")[0] || /^javascript:/i.test(href);
+  if (href && !later && !isMedia(el) && (control.hasAttribute("download") || /^(blob|data):/i.test(href) || (/^https?:/i.test(href) && /\.(png|jpe?g|gif|webp|avif|svg|bmp|tiff?|heic|mp4|mov|webm|mp3|wav|m4a|pdf|zip|csv|xlsx?|docx?|pptx?|txt|json|epub|dmg)$/i.test(new URL(href).pathname))))
     return { urls: [href], name: control.download || "" };
   // the picture itself, one inside what was pointed at, or one under an overlay; a small button on a picture is a button
   let media = isMedia(el) ? el : null;
@@ -246,6 +248,7 @@ export async function fetchInPage(url, max) {
 export function holdBlobs(key) {
   const kept = new Map(), clicked = [];
   const make = URL.createObjectURL, proto = HTMLAnchorElement.prototype, click = proto.click, send = proto.dispatchEvent;
+  const open = window.open, forms = HTMLFormElement.prototype, submit = forms.submit, restore = [];
   URL.createObjectURL = function createObjectURL(o) {
     const u = make.call(URL, o);
     if (o instanceof Blob) kept.set(u, o);
@@ -262,6 +265,50 @@ export function holdBlobs(key) {
   proto.dispatchEvent = function (e) {
     return !this.isConnected && e?.type === "click" && take(this) ? true : send.call(this, e);
   };
+  // What would open in a new tab goes to a hidden frame instead: there its one and only answer can be caught,
+  // where asking the new tab's address again loses a posted form and links that work once.
+  // Another site's address (unless posted) still gets its tab: a frame would not carry that site's login.
+  const leaves = (t) => !!t && !/^_(self|parent|top)$/i.test(t) && ![...document.getElementsByName(t)].some((e) => e.tagName === "IFRAME");
+  const ours = (u) => { try { const at = new URL(u, document.baseURI); return /^https?:$/.test(at.protocol) && at.origin === location.origin; } catch { return false; } };
+  const frame = () => {
+    if (document.getElementsByName(key).length) return key;
+    const f = document.createElement("iframe");
+    f.name = key;
+    f.style.display = "none";
+    document.documentElement.append(f);
+    restore.push(() => f.remove());
+    return key;
+  };
+  window.open = function (u, name, ...more) {
+    return u && leaves(String(name || "_blank")) && ours(u) ? open.call(window, u, frame()) : open.call(this ?? window, u, name, ...more);
+  };
+  const route = (form, by) => {
+    const on = by?.hasAttribute("formtarget") ? by : form, attr = on === form ? "target" : "formtarget", was = on.getAttribute(attr);
+    const post = /^post$/i.test(by?.getAttribute("formmethod") || form.getAttribute("method") || "");
+    if (!leaves(was) || !(post || ours(by?.getAttribute("formaction") || form.getAttribute("action") || location.href))) return;
+    on.setAttribute(attr, frame());
+    restore.push(() => on.setAttribute(attr, was));
+  };
+  forms.submit = function () {
+    route(this);
+    return submit.call(this);
+  };
+  // after the page's own handlers, which may have filled in the address or taken over
+  const onSubmit = (e) => { if (!e.defaultPrevented && e.target instanceof HTMLFormElement) route(e.target, e.submitter); };
+  const onClick = (e) => {
+    const a = e.composedPath().find((n) => n.tagName === "A" && n.href);
+    if (!a || e.defaultPrevented) return;
+    if (take(a)) e.preventDefault();
+    else if (a.hasAttribute("download")) {
+      // still a placeholder: Chrome would save this very page
+      if (a.href.split("#")[0] === location.href.split("#")[0]) e.preventDefault();
+    } else if (leaves(a.target) && ours(a.href)) {
+      e.preventDefault();
+      open.call(window, a.href, frame());
+    }
+  };
+  window.addEventListener("submit", onSubmit);
+  window.addEventListener("click", onClick);
   Object.defineProperty(window, key, {
     configurable: true,
     value: {
@@ -271,6 +318,11 @@ export function holdBlobs(key) {
         URL.createObjectURL = make;
         proto.click = click;
         delete proto.dispatchEvent;
+        window.open = open;
+        forms.submit = submit;
+        window.removeEventListener("submit", onSubmit);
+        window.removeEventListener("click", onClick);
+        for (const back of restore) back();
         delete window[key];
       },
     },

@@ -1115,7 +1115,7 @@ async function pressAndCatch(goOn, p) {
       if (held?.error) throw new Error(held.error);
       if (held) return held;
       if (/^https?:/.test(popped?.url || "")) {
-        // the file was opened in a new tab, out of reach of what we listen to: ask for the same address
+        // a new tab holdBlobs could not keep in the page (opened blank first, another site): out of reach of what we listen to, ask for the same address
         const f = await fetchFile(goOn, tabId, popped.url);
         await closeTab(popped.tabId).catch(() => {}); // the empty tab the file leaves behind; Chrome often closed it already
         return f;

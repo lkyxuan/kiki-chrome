@@ -21,11 +21,18 @@ const PAGE = `<!doctype html><title>Files</title><style>img,video{width:200px;he
 <button onclick="window.open('/file.zip')">新窗口下载</button><button onclick="const w=window.open('');setTimeout(()=>w.location.href='/file.zip',800)">先开空窗口</button><img alt="只写了大图" src="/pic.png?6" srcset="/large.png 2x"><button onclick="const i=document.createElement('iframe');i.src='/file.zip';document.body.append(i)">框里下载</button>
 <button onclick="const a=document.createElement('a');a.href='/large.png';a.download='大图.png';setTimeout(()=>a.click(),1500)">等一会儿才给</button>
 <button onclick="this.dataset.n=1">什么都不给</button><button onclick="location.href='/huge'">太大的</button><a href="/doc.pdf">看文档</a>
+<a href="#" download="成品.png" onclick="this.href=made">点了才填</a><a href="#" download="成品.png" onclick="later(this)">点了过会儿填</a>
+<form method=post action="/export" target=_blank><input type=hidden name=q value=1><button name=kind value=zip>导出</button></form>
+<form method=post action="/export" target=_blank id=f2><input type=hidden name=kind value=zip></form><button onclick="f2.submit()">代码导出</button>
+<a href="/once?a" target=_blank rel=noopener>一次性链接</a><button onclick="window.open('/once?b')">一次性窗口</button>
 <script>fetch('/pic.png').then(r=>r.blob()).then(x=>b.src=URL.createObjectURL(x));
-window.native=[URL.createObjectURL,HTMLAnchorElement.prototype.click,HTMLAnchorElement.prototype.dispatchEvent];
+let made;fetch('/large.png').then(r=>r.blob()).then(x=>made=URL.createObjectURL(x));
+function later(a){if(a.href.startsWith('blob:'))return;setTimeout(()=>{a.href=made;a.click()},600)}
+window.native=[window.open,HTMLFormElement.prototype.submit,URL.createObjectURL,HTMLAnchorElement.prototype.click,HTMLAnchorElement.prototype.dispatchEvent];
 async function save(direct){const u=URL.createObjectURL(await (await fetch('/large.png')).blob());const a=document.createElement('a');a.href=u;a.download='成品.png';direct?a.click():a.dispatchEvent(new MouseEvent('click'));URL.revokeObjectURL(u)}</script>`;
 
 (async () => {
+  const used = new Set();
   const serve = (q, r) => {
     const p = q.url.split("?")[0];
     const send = (type, body, more = {}) => { r.writeHead(200, { "content-type": type, ...more }); r.end(body); };
@@ -37,6 +44,15 @@ async function save(direct){const u=URL.createObjectURL(await (await fetch('/lar
     if (p === "/v.mp4") return send("video/mp4", VIDEO);
     if (p === "/doc.pdf") return send("application/pdf", "%PDF-1.4 test");
     if (p === "/file.zip") return send("application/zip", ZIP, { "content-disposition": "attachment; filename=\"x.zip\"; filename*=UTF-8''%E6%96%87%E4%BB%B6.zip" });
+    if (p === "/export") {
+      let body = "";
+      return q.on("data", (d) => (body += d)).on("end", () => (q.method === "POST" && /kind=zip/.test(body) ? send("application/zip", ZIP, { "content-disposition": "attachment; filename=export.zip" }) : send("text/html", "empty form")));
+    }
+    if (p === "/once") {
+      if (used.has(q.url)) { r.writeHead(410, { "content-type": "text/html" }); return r.end("used"); }
+      used.add(q.url);
+      return send("application/zip", ZIP, { "content-disposition": "attachment; filename=once.zip" });
+    }
     if (p === "/huge") { r.writeHead(200, { "content-type": "application/octet-stream", "content-length": HUGE, "content-disposition": "attachment" }); return r.write(Buffer.alloc(65536)); }
     r.writeHead(404, { "content-type": "text/html" }); r.end("no");
   };
@@ -83,6 +99,12 @@ async function save(direct){const u=URL.createObjectURL(await (await fetch('/lar
   await same("a button that downloads in a new tab", { ref: btn("新窗口下载") }, ZIP, "文件.zip");
   await same("a button that opens a blank tab first", { ref: btn("先开空窗口") }, ZIP, "文件.zip");
   await same("the only version in srcset, larger than the one shown", { ref: pic("只写了大图") }, LARGE, "large.png");
+  await same("a download link filled in when pressed", { ref: btn("点了才填") }, LARGE, "成品.png");
+  await same("a download link filled in a moment later", { ref: btn("点了过会儿填") }, LARGE, "成品.png");
+  await same("a form posted to a new tab", { ref: btn("导出") }, ZIP, "export.zip");
+  await same("a form posted to a new tab by code", { ref: btn("代码导出") }, ZIP, "export.zip");
+  await same("a link that works once, in a new tab", { ref: btn("一次性链接") }, ZIP, "once.zip");
+  await same("a window opened on an address that works once", { ref: btn("一次性窗口") }, ZIP, "once.zip");
   const two = await Promise.all([call("download", { tabId, ref: btn("造好就扔") }), call("download", { tabId, ref: btn("附件下载") })]);
   check("two at once on one tab: each gets its own file", two.every((r) => r.ok) && Buffer.from(two[0].result.data, "base64").equals(LARGE) && Buffer.from(two[1].result.data, "base64").equals(ZIP), two.map(brief));
   await call("eval", { tabId, expression: "document.getElementById('over').scrollIntoView({block:'center'})" });
@@ -95,7 +117,7 @@ async function save(direct){const u=URL.createObjectURL(await (await fetch('/lar
   check("too big is refused", !huge.ok && /larger than 40 MB/.test(huge.error), brief(huge));
   const none = await call("download", { tabId, ref: btn("什么都不给") });
   check("a button that gives nothing says so", !none.ok && /handed over no file/.test(none.error), brief(none));
-  const back = (await call("eval", { tabId, expression: "native[0]===URL.createObjectURL && native[1]===HTMLAnchorElement.prototype.click && native[2]===HTMLAnchorElement.prototype.dispatchEvent && !Object.hasOwn(HTMLAnchorElement.prototype,'dispatchEvent') && !Object.getOwnPropertyNames(window).some(k=>/^k[0-9a-f]{8}$/.test(k))" })).result.value;
+  const back = (await call("eval", { tabId, expression: "native[0]===window.open && native[1]===HTMLFormElement.prototype.submit && [...document.forms].every(f=>f.target==='_blank') && !document.querySelector('iframe[name^=k]') && native[2]===URL.createObjectURL && native[3]===HTMLAnchorElement.prototype.click && native[4]===HTMLAnchorElement.prototype.dispatchEvent && !Object.hasOwn(HTMLAnchorElement.prototype,'dispatchEvent') && !Object.getOwnPropertyNames(window).some(k=>/^k[0-9a-f]{8}$/.test(k))" })).result.value;
   check("the page is put back as it was", back === true, back);
   const tabs = (await call("tabs")).result.tabs;
   check("no empty tab left behind, the page is still there", tabs.length === 1 && tabs[0].url === "http://127.0.0.1:8731/", tabs);
