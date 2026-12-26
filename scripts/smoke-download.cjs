@@ -24,9 +24,9 @@ const PAGE = `<!doctype html><title>Files</title><style>img,video{width:200px;he
 <a href="#" download="成品.png" onclick="this.href=made">点了才填</a><a href="#" download="成品.png" onclick="later(this)">点了过会儿填</a>
 <form method=post action="/export" target=_blank><input type=hidden name=q value=1><button name=kind value=zip>导出</button></form>
 <form method=post action="/export" target=_blank id=f2><input type=hidden name=kind value=zip></form><button onclick="f2.submit()">代码导出</button>
-<a href="/once?a" target=_blank rel=noopener>一次性链接</a><button onclick="window.open('/once?b')">一次性窗口</button>
+<a href="/once?a" target=_blank rel=noopener>一次性链接</a><button onclick="window.open('/once?b')">一次性窗口</button><button onclick="const a=document.createElement('a');a.href=early;a.download='早.png';a.click();URL.revokeObjectURL(early)">早就造好</button>
 <script>fetch('/pic.png').then(r=>r.blob()).then(x=>b.src=URL.createObjectURL(x));
-let made;fetch('/large.png').then(r=>r.blob()).then(x=>made=URL.createObjectURL(x));
+let made,early;fetch('/large.png').then(r=>r.blob()).then(x=>early=URL.createObjectURL(x));fetch('/large.png').then(r=>r.blob()).then(x=>made=URL.createObjectURL(x));
 function later(a){if(a.href.startsWith('blob:'))return;setTimeout(()=>{a.href=made;a.click()},600)}
 window.native=[window.open,HTMLFormElement.prototype.submit,URL.createObjectURL,HTMLAnchorElement.prototype.click,HTMLAnchorElement.prototype.dispatchEvent];
 async function save(direct){const u=URL.createObjectURL(await (await fetch('/large.png')).blob());const a=document.createElement('a');a.href=u;a.download='成品.png';direct?a.click():a.dispatchEvent(new MouseEvent('click'));URL.revokeObjectURL(u)}</script>`;
@@ -106,6 +106,7 @@ async function save(direct){const u=URL.createObjectURL(await (await fetch('/lar
   await same("a form posted to a new tab by code", { ref: btn("代码导出") }, ZIP, "export.zip");
   await same("a link that works once, in a new tab", { ref: btn("一次性链接") }, ZIP, "once.zip");
   await same("a window opened on an address that works once", { ref: btn("一次性窗口") }, ZIP, "once.zip");
+  await same("a file built before the press and dropped right after", { ref: btn("早就造好") }, LARGE, "早.png");
   const strict = (await call("open", { url: "http://127.0.0.1:8731/strict" })).result.tabId;
   const there = (await call("snapshot", { tabId: strict })).result.elements;
   for (const [name, file] of [["导出", "export.zip"], ["代码导出", "export.zip"], ["一次性链接", "once.zip"], ["一次性窗口", "once.zip"]])
