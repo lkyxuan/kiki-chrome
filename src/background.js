@@ -1,8 +1,8 @@
 // Service worker: keeps one WebSocket to Kiki on this Mac and runs the actions Kiki sends,
 // only inside tabs this extension opened and the tabs those popped up.
-import { ACTIONS, CALL_BUDGET_MS, CHALLENGE_MS, CHALLENGE_NOTE, DEBUGGER_IDLE_MS, DEFAULT_SERVER, GROUP_TITLE, HEARTBEAT_MS, KEEP_RECENT_MS, MAX_TABS, SHOT_WAIT_MS, STOPPED, WORKING_MS, backoff, challengeStep, charKeyEvent, clickPoint, closeMeansStop, fail, hello, keyEvent, mousePath, ok, newInstallId, openerPath, parseCall, typingPlan, validName } from "./protocol.js";
+import { ACTIONS, CALL_BUDGET_MS, CHALLENGE_MS, CHALLENGE_NOTE, DEBUGGER_IDLE_MS, DEFAULT_SERVER, DOWNLOAD_BODY_MS, DOWNLOAD_MAX, DOWNLOAD_PAGE_MS, DOWNLOAD_START_MS, GROUP_TITLE, HEARTBEAT_MS, KEEP_RECENT_MS, MAX_TABS, SHOT_WAIT_MS, STOPPED, TOO_BIG, WORKING_MS, backoff, challengeStep, charKeyEvent, clickPoint, closeMeansStop, fail, fileName, headerOf, hello, isFile, keyEvent, mousePath, ok, newInstallId, openerPath, parseCall, typingPlan, validName } from "./protocol.js";
 import { barAway, drawBar } from "./bar.js";
-import { challengeBox, cursorCheck, deepQuery, findChallenge, findText, locate, markRef, pointInfo, putFiles, snapshotPage, unmarkRef } from "./page.js";
+import { challengeBox, cursorCheck, deepQuery, downloadTarget, fetchInPage, findChallenge, findText, heldBlob, holdBlobs, keepBlobs, locate, markRef, pointInfo, putFiles, releaseBlobs, snapshotPage, unmarkRef } from "./page.js";
 
 const VERSION = chrome.runtime.getManifest().version;
 let ws = null;
@@ -88,7 +88,7 @@ async function runCall(action, params) {
 
 // Shown at the top of a page while Kiki works in it, gone WORKING_MS after its last action there (see bar.js).
 const bars = new Map(); // tabId -> { step, target, busy }
-const STEPS = { open: "open", navigate: "open", click: "click", type: "type", key: "key", scroll: "scroll", upload: "upload" }; // the rest only look
+const STEPS = { open: "open", navigate: "open", click: "click", type: "type", key: "key", scroll: "scroll", upload: "upload", download: "download" }; // the rest only look
 
 /** Never awaited by an action: a page that can't take the bar (still blank, a PDF) must not hold Kiki up. */
 function showBar(tabId, change) {
@@ -100,7 +100,7 @@ async function paintBar(tabId) {
   const { bar } = await chrome.storage.local.get("bar"); // how the user left it: small or not, moved aside
   const b = bars.get(tabId);
   if (!b) return;
-  const words = Object.fromEntries(["running", "stopped", "stoppedStep", "stoppedNote", "stop", "go", "less", "more", "drag", "open", "click", "type", "key", "scroll", "upload", "check", "look", "waiting"].map((k) => [k, t(`bar_${k}`)]));
+  const words = Object.fromEntries(["running", "stopped", "stoppedStep", "stoppedNote", "stop", "go", "less", "more", "drag", "open", "click", "type", "key", "scroll", "upload", "download", "check", "look", "waiting"].map((k) => [k, t(`bar_${k}`)]));
   await chrome.scripting.executeScript({ target: { tabId }, func: drawBar, args: [{ ...b, stopped, mini: !!bar?.mini, dx: bar?.dx || 0, words, idleMs: WORKING_MS }], injectImmediately: true });
 }
 
@@ -656,7 +656,7 @@ async function kikiWindow() {
 }
 
 // actions that need the page painted: in the shared window the tab may sit behind another task's
-const SHOWN_FOR = new Set(["click", "type", "key", "scroll", "upload", "screenshot"]);
+const SHOWN_FOR = new Set(["click", "type", "key", "scroll", "upload", "screenshot", "download"]);
 
 /** Show a Kiki tab inside the Kiki window (switching that window's tab, never focusing the window). */
 async function show(goOn, tab) {
@@ -927,6 +927,8 @@ async function act(action, p, goOn) {
     }
     case "screenshot":
       return pastBar(p.tabId, undefined, () => screenshot(goOn, p));
+    case "download":
+      return download(goOn, p);
     case "eval": {
       const r = await cdp(goOn, p.tabId, "Runtime.evaluate", { expression: String(p.expression), returnByValue: true, awaitPromise: true });
       if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text);
@@ -953,6 +955,221 @@ async function screenshot(goOn, p) {
     ({ data } = await shoot());
   }
   return { mime: "image/jpeg", data, width, height };
+}
+
+// ---------- download: the file itself, handed to Kiki (never through Chrome's Downloads folder) ----------
+
+const base64 = (bytes) => {
+  let s = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  return btoa(s);
+};
+
+const TOO_SLOW = "the file is coming in too slowly, gave up";
+
+async function download(goOn, p) {
+  const until = Date.now() + DOWNLOAD_START_MS + DOWNLOAD_BODY_MS; // Kiki stops waiting soon after
+  const done = async (f, name = "") => {
+    if (f.tooBig) throw new Error(TOO_BIG);
+    const tab = await chrome.tabs.get(p.tabId);
+    return { url: tab.url, from: f.from, name: name || f.name || fileName(f.from, f.disposition), mime: (f.type || "").split(";")[0].trim().toLowerCase(), size: f.size, data: f.data };
+  };
+  if (p.url !== undefined) return done(await fetchFile(goOn, p.tabId, p.url, until));
+  const at = await inPage(goOn, p.tabId, downloadTarget, p.ref ?? null, p.x ?? null, p.y ?? null);
+  if (!at || at.error) throw new Error(at?.error || "nothing to download there");
+  if (at.press) return done(await pressForFile(goOn, p, until));
+  let why;
+  for (const url of at.urls) {
+    try {
+      return await done(await fetchFile(goOn, p.tabId, url, until, true), at.name);
+    } catch (e) {
+      goOn();
+      why = e;
+    }
+  }
+  if (at.video && /^blob:/.test(at.urls[0])) throw new Error("this video is streamed in pieces, there is no single file to save");
+  throw why;
+}
+
+/** The bytes at an address, with the user's login. `shown`: the page already loaded it, so take exactly what it got. */
+async function fetchFile(goOn, tabId, url, until, shown = false) {
+  if (shown && !/^data:/i.test(url)) {
+    try {
+      await cdp(goOn, tabId, "Page.enable");
+      const { frameTree } = await cdp(goOn, tabId, "Page.getResourceTree");
+      const got = await cdp(goOn, tabId, "Page.getResourceContent", { frameId: frameTree.frame.id, url });
+      const type = frameTree.resources.find((r) => r.url === url)?.mimeType || "";
+      // Chrome hands an SVG over as text
+      const content = got.base64Encoded || !got.content ? got.content : base64(new TextEncoder().encode(got.content));
+      const size = Math.floor((content.length * 3) / 4) - (content.endsWith("==") ? 2 : content.endsWith("=") ? 1 : 0);
+      if (content && size > DOWNLOAD_MAX) return { tooBig: true };
+      if (content) return { type, from: url, size, data: content };
+    } catch {
+      goOn(); // not kept in memory (a video, a larger version the page didn't load): fetch it
+    }
+  }
+  let why = "";
+  const left = () => Math.max(1, until - Date.now()); // a server that goes quiet midway must not hold this tab's queue
+  if (/^https?:/i.test(url)) {
+    // from the extension: works across sites, with the user's cookies
+    const stop = new AbortController();
+    const late = setTimeout(() => stop.abort(new Error(TOO_SLOW)), left());
+    try {
+      const r = await fetch(url, { credentials: "include", signal: stop.signal });
+      const type = r.headers.get("content-type") || "", disposition = r.headers.get("content-disposition") || "";
+      if (isFile(r.status, type, disposition)) {
+        const parts = [];
+        let size = 0;
+        for (const reader = r.body.getReader(); ; ) {
+          const { done, value } = await reader.read();
+          goOn();
+          if (done) break;
+          size += value.length;
+          if (size > DOWNLOAD_MAX) return { tooBig: true };
+          parts.push(value);
+        }
+        return { type, disposition, from: r.url, size, data: base64(new Uint8Array(await new Blob(parts).arrayBuffer())) };
+      }
+      why = r.ok ? "the address answers with a web page, not a file (it may need a login or a button pressed)" : `the site answered ${r.status}`;
+    } catch (e) {
+      goOn();
+      why = String(e?.message || e);
+    } finally {
+      clearTimeout(late);
+      stop.abort();
+    }
+    if (Date.now() >= until) throw new Error(TOO_SLOW);
+  }
+  // as the page would ask for it (sites that check where the request comes from), and blob: addresses only the page can read
+  const tab = await chrome.tabs.get(tabId);
+  if (!/^https?:/i.test(url) || new URL(url).origin === new URL(tab.url).origin) {
+    const f = await inPage(goOn, tabId, fetchInPage, url, DOWNLOAD_MAX, left());
+    if (f?.tooBig || (f?.data !== undefined && (!/^https?:/i.test(url) || isFile(f.status, f.type || "application/octet-stream", f.disposition)))) return f;
+    why ||= f?.error || "the page could not read it";
+  }
+  throw new Error(`could not download it: ${why}`);
+}
+
+// One at a time per tab, cleaning up included: two would take each other's file and leave the page's functions wrapped.
+const pressing = new Map(); // tabId -> queue
+chrome.tabs.onRemoved.addListener((tabId) => pressing.delete(tabId));
+function pressForFile(goOn, p, until) {
+  if (!pressing.has(p.tabId)) pressing.set(p.tabId, queue());
+  return pressing.get(p.tabId)(() => pressAndCatch(goOn, p, until));
+}
+
+/** Give a page that was kept in the hidden frame the tab it was meant to have, next to the one it came from. */
+async function showPage(goOn, from, url) {
+  goOn();
+  const { windowId } = await chrome.tabs.get(from);
+  const tab = await chrome.tabs.create({ windowId, url: "about:blank", active: false });
+  await spawnQueue(async () => {
+    const all = await spawned();
+    all[tab.id] = openerPath(from, all);
+    await saveSpawned(all);
+  });
+  await touch(tab.id);
+  await chrome.tabs.update(tab.id, { url, active: true });
+  await waitLoaded(tab.id);
+  return tab.id;
+}
+
+/** Press a download button like a person would and catch the file the page hands over, before Chrome saves it anywhere. */
+async function pressAndCatch(goOn, p, until) {
+  const { tabId } = p;
+  const key = `k${crypto.randomUUID().slice(0, 8)}`;
+  const target = { tabId };
+  const raw = (method, params) => chrome.debugger.sendCommand(target, method, params); // also to clean up after a stop
+  const inMain = (func, ...args) => chrome.scripting.executeScript({ target, world: "MAIN", func, args }).then(([r]) => r?.result);
+  let got, failed, taking = false, started, popped, page;
+  const catchFile = async (e) => {
+    const go = () => raw("Fetch.continueRequest", { requestId: e.requestId }).catch(() => {});
+    const type = headerOf(e.responseHeaders, "content-type"), disposition = headerOf(e.responseHeaders, "content-disposition");
+    if (taking || e.responseErrorReason || !isFile(e.responseStatusCode, type, disposition)) {
+      // a page where the new tab would have been (holdBlobs' frame): options to pick, something to confirm
+      const { frameTree } = await raw("Page.getFrameTree").catch(() => ({}));
+      const framed = (t) => t?.childFrames?.some((c) => (c.frame.id === e.frameId && c.frame.name === key) || framed(c));
+      if (!taking && !e.responseErrorReason && !(e.responseStatusCode >= 300 && e.responseStatusCode < 400) && framed(frameTree)) page = { url: e.request.url, get: e.request.method === "GET", at: Date.now() };
+      return go();
+    }
+    taking = true;
+    try {
+      if (Number(headerOf(e.responseHeaders, "content-length")) > DOWNLOAD_MAX) return (got = { tooBig: true });
+      const { stream } = await raw("Fetch.takeResponseBodyAsStream", { requestId: e.requestId });
+      const parts = [];
+      let size = 0;
+      for (;;) {
+        const { data, base64Encoded, eof } = await raw("IO.read", { handle: stream, size: 1048576 });
+        const part = base64Encoded ? Uint8Array.from(atob(data), (c) => c.charCodeAt(0)) : new TextEncoder().encode(data);
+        size += part.length;
+        if (size > DOWNLOAD_MAX) return (got = { tooBig: true });
+        parts.push(part);
+        if (eof) break;
+      }
+      await raw("IO.close", { handle: stream }).catch(() => {});
+      got = { type, disposition, from: e.request.url, size, data: base64(new Uint8Array(await new Blob(parts).arrayBuffer())) };
+    } catch (err) {
+      failed = err;
+    } finally {
+      // "Aborted" leaves the page as it is
+      await raw("Fetch.failRequest", { requestId: e.requestId, errorReason: "Aborted" }).catch(() => {});
+    }
+  };
+  const onEvent = (src, method, e) => {
+    if (src.tabId !== tabId) return;
+    if (method === "Fetch.requestPaused") void catchFile(e);
+    else if (method === "Page.downloadWillBegin") started ??= e.url;
+  };
+  const onPopped = (e) => {
+    if (e.sourceTabId === tabId) popped ??= { tabId: e.tabId, url: e.url };
+  };
+  // often opened blank first, and sent to the file a moment later
+  const onGoing = (e) => {
+    if (popped && e.tabId === popped.tabId && e.frameId === 0) popped.url = e.url;
+  };
+  chrome.debugger.onEvent.addListener(onEvent);
+  chrome.webNavigation.onCreatedNavigationTarget.addListener(onPopped);
+  chrome.webNavigation.onBeforeNavigate.addListener(onGoing);
+  try {
+    await cdp(goOn, tabId, "Page.enable");
+    await cdp(goOn, tabId, "Fetch.enable", { patterns: [{ requestStage: "Response", resourceType: "Document" }] });
+    await inPage(goOn, tabId, keepBlobs, key);
+    await inMain(holdBlobs, key);
+    await act("click", p, goOn);
+    for (const end = Date.now() + DOWNLOAD_START_MS; !got; await sleep(200)) {
+      await ready(goOn, tabId);
+      if (failed) throw failed;
+      if (taking) {
+        if (Date.now() > until) throw new Error(TOO_SLOW);
+        continue;
+      }
+      let held = await inMain(heldBlob, key, /^blob:/.test(started || "") ? started : null, DOWNLOAD_MAX).catch(() => undefined);
+      // not one the page made while we listened, or its CSP forbids reading it: ours to read
+      if (held?.error) held = { ...(await inPage(goOn, tabId, heldBlob, key, held.url, DOWNLOAD_MAX)), name: held.name };
+      if (held?.error) throw new Error(held.error);
+      if (held) return held;
+      if (/^https?:/.test(popped?.url || "")) {
+        // a new tab holdBlobs could not keep in the page (opened blank first, another site): out of reach of what we listen to, ask for the same address
+        const f = await fetchFile(goOn, tabId, popped.url, until);
+        await closeTab(popped.tabId).catch(() => {}); // the empty tab the file leaves behind; Chrome often closed it already
+        return f;
+      }
+      if (started && /^https?:/.test(started)) return await fetchFile(goOn, tabId, started, until);
+      if (page && Date.now() > page.at + DOWNLOAD_PAGE_MS) {
+        if (!page.get) throw new Error("pressed it, but the site answered the form with a web page, not a file");
+        const next = await showPage(goOn, tabId, page.url);
+        throw new Error(`pressed it, and it opened another page first (tab ${next}): go on there`);
+      }
+      if (Date.now() > end) throw new Error("pressed it, but the page handed over no file; look at the page: it may have opened a menu or another page first");
+    }
+    return got;
+  } finally {
+    chrome.debugger.onEvent.removeListener(onEvent);
+    chrome.webNavigation.onCreatedNavigationTarget.removeListener(onPopped);
+    chrome.webNavigation.onBeforeNavigate.removeListener(onGoing);
+    // a page that hangs must not hold up the next download for good
+    await Promise.race([Promise.allSettled([raw("Fetch.disable"), inMain(releaseBlobs, key), chrome.scripting.executeScript({ target, func: releaseBlobs, args: [key] })]), sleep(3_000)]);
+  }
 }
 
 // ---------- lifecycle ----------

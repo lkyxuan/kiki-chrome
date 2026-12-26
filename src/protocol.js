@@ -39,6 +39,7 @@ export const ACTIONS = {
   scroll: { tab: true },
   upload: { tab: true, need: ["ref", "files"] },
   screenshot: { tab: true },
+  download: { tab: true },
   eval: { tab: true, need: ["expression"] },
   // Kiki's own (never a member's) and the only ones that still work while the user has Kiki stopped
   "admin.stop": { tab: false, need: ["stopped"] },
@@ -59,6 +60,39 @@ export const WORKING_MS = DEBUGGER_IDLE_MS; // a tab Kiki used this recently is 
 export function closeMeansStop({ byKiki, running, lastUsed, path }, now = Date.now()) {
   if (byKiki || path?.length) return false;
   return running > 0 || now - (lastUsed ?? 0) < WORKING_MS;
+}
+
+export const DOWNLOAD_MAX = 40 * 1048576; // one file, in bytes: it goes to Kiki as base64 in one message
+export const DOWNLOAD_START_MS = 30_000; // after pressing a download button, wait this long for the page to hand over a file
+export const DOWNLOAD_PAGE_MS = 5_000; // a page came up instead of a file: it may still hand one over by itself ("your download will start shortly")
+export const DOWNLOAD_BODY_MS = 75_000; // and this much longer for all of it to come in; Kiki gives the call 120 s
+export const TOO_BIG = `the file is larger than ${DOWNLOAD_MAX / 1048576} MB, too big to save this way`;
+
+/** Header value by name, from the debugger's [{ name, value }] list. */
+export const headerOf = (headers, name) => (headers || []).find((h) => h.name.toLowerCase() === name)?.value || "";
+
+/** Is this answer a file to keep, not a page to show? Error and redirect answers never are. */
+export function isFile(status, type, disposition) {
+  if (!(status >= 200 && status < 300)) return false;
+  return /^\s*attachment/i.test(disposition || "") || !/^\s*(text\/html|application\/xhtml\+xml|$)/i.test(type || "");
+}
+
+/** File name: what the site calls it (Content-Disposition), else the end of the address when it looks like a file name, else "". */
+export function fileName(url, disposition = "") {
+  const plain = (s) => {
+    try {
+      return decodeURIComponent(s);
+    } catch {
+      return s;
+    }
+  };
+  const star = /filename\*\s*=\s*(?:utf-8|iso-8859-1)?'[^']*'([^;]+)/i.exec(disposition)?.[1];
+  if (star) return plain(star.trim());
+  const named = /filename\s*=\s*(?:"((?:[^"\\]|\\.)*)"|([^;]+))/i.exec(disposition);
+  if (named) return plain((named[1]?.replace(/\\(.)/g, "$1") ?? named[2]).trim());
+  if (!/^https?:/i.test(url)) return "";
+  const last = plain(new URL(url).pathname.split("/").pop());
+  return /\.[a-z0-9]{1,8}$/i.test(last) ? last : "";
 }
 
 /** Browser names look like "mac-mini-1" or "工作浏览器": letters (any script), digits, - and _. */
@@ -84,6 +118,7 @@ export function parseCall(raw) {
     if (params.ref === undefined && !hasXY) throw new Error(`${m.action} needs ref, or x and y`);
     if (hasXY && (params.x < 0 || params.y < 0)) throw new Error("x and y must be on the screenshot");
   }
+  if (m.action === "download" && params.url === undefined && params.ref === undefined && !(Number.isFinite(params.x) && Number.isFinite(params.y))) throw new Error("download needs ref, or x and y, or url");
   for (const k of spec.need || []) {
     if (params[k] === undefined || params[k] === "") throw new Error(`${m.action} needs ${k}`);
   }

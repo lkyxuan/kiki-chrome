@@ -187,6 +187,9 @@
   "bar_upload": {
     "message": "正在上传文件"
   },
+  "bar_download": {
+    "message": "正在下载文件"
+  },
   "bar_check": {
     "message": "正在过 Cloudflare 验证"
   },

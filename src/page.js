@@ -141,9 +141,258 @@ export function snapshotPage(maxText) {
   } finally {
     globalThis.__kikiBar?.through(false);
   }
+  // pictures and videos big enough to be content, numbered after the elements: `download` takes these numbers
+  const images = [];
+  const gather = (root) => {
+    for (const el of root.querySelectorAll("*")) {
+      if (images.length >= 40) return;
+      if (el.shadowRoot) gather(el.shadowRoot);
+      const video = el.tagName === "VIDEO";
+      if (!(video || el.tagName === "IMG") || !(el.currentSrc || el.src) || !visible(el)) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width < 100 || r.height < 100) continue;
+      n += 1;
+      refs[n] = new WeakRef(el);
+      images.push({ ref: n, kind: video ? "video" : "image", name: clean(el.alt || el.getAttribute("aria-label") || el.title), width: video ? el.videoWidth : el.naturalWidth, height: video ? el.videoHeight : el.naturalHeight });
+    }
+  };
+  gather(document);
   globalThis.__kikiRefs = refs;
   const text = clean(document.body?.innerText, maxText || 6000);
-  return { title: document.title, url: location.href, elements, text };
+  return { title: document.title, url: location.href, elements, ...(images.length ? { images } : {}), text };
+}
+
+/**
+ * What `download` was pointed at: { urls } = addresses to take the file from, best first (the picture or video itself, or a
+ * link that is plainly a file), or { press: true } = a button that has to be pressed for the page to hand over its file.
+ */
+export function downloadTarget(ref, x, y) {
+  const host = (e) => e.parentElement || e.getRootNode()?.host || null;
+  const isMedia = (e) => /^(IMG|VIDEO|AUDIO)$/.test(e.tagName);
+  const big = (e) => { const r = e.getBoundingClientRect(); return r.width >= 100 && r.height >= 100; };
+  let el, under = [];
+  if (ref != null) {
+    el = globalThis.__kikiRefs?.[Number(ref)]?.deref();
+    if (!el || !el.isConnected) return { error: `no element ${ref}; take a new snapshot` };
+  } else {
+    globalThis.__kikiBar?.through(true);
+    let root = document;
+    for (let top; (top = root.elementFromPoint(x, y)); root = top.shadowRoot) {
+      under.unshift(...root.elementsFromPoint(x, y));
+      if (!el || top !== el) el = top;
+      if (!top.shadowRoot || top.shadowRoot === root) break;
+    }
+    globalThis.__kikiBar?.through(false);
+    if (!el) return { error: `nothing at ${Math.round(x)},${Math.round(y)}; take a new screenshot` };
+  }
+  let control = null;
+  for (let e = el; e && !control; e = host(e)) if (e.matches?.("a[href], button, [role=button], [role=link], [role=menuitem]")) control = e;
+  const href = control?.tagName === "A" ? control.href : "";
+  // href="#" on a download link: the file is only made once it is pressed
+  const later = href.split("#")[0] === location.href.split("#")[0] || /^javascript:/i.test(href);
+  if (href && !later && !isMedia(el) && (control.hasAttribute("download") || /^(blob|data):/i.test(href) || (/^https?:/i.test(href) && /\.(png|jpe?g|gif|webp|avif|svg|bmp|tiff?|heic|mp4|mov|webm|mp3|wav|m4a|pdf|zip|csv|xlsx?|docx?|pptx?|txt|json|epub|dmg)$/i.test(new URL(href).pathname))))
+    return { urls: [href], name: control.download || "" };
+  // the picture itself, one inside what was pointed at, or one under an overlay; a small button on a picture is a button
+  let media = isMedia(el) ? el : null;
+  if (!media && !(control && !big(control))) media = [...el.querySelectorAll("img, video")].find(big) || under.find((e) => isMedia(e) && big(e)) || null;
+  if (!media) return { press: true };
+  const urls = [];
+  const shown = media.currentSrc || media.src;
+  if (media.tagName === "IMG") {
+    // the largest version the page offers of the picture it shows, then the one it shows. A <picture> may hold other
+    // pictures too (a crop for phones): only the source in use counts
+    const sources = media.parentElement?.tagName === "PICTURE" ? [...media.parentElement.querySelectorAll("source")].filter((s) => !s.media || matchMedia(s.media).matches) : [];
+    const sets = [...sources, media].map((s) => [...String(s.srcset || "").matchAll(/(\S*[^\s,])(?:\s+([\d.]+)([wx]))?\s*(?:,|$)/g)].map((m) => ({ url: new URL(m[1], document.baseURI).href, size: Number(m[2] || 1) * (m[3] === "w" ? 1 : media.naturalWidth || 1) })));
+    const offers = sets.find((set) => set.some((o) => o.url === shown)) || sets.find((set) => set.length) || [];
+    const best = [...offers].sort((a, b) => b.size - a.size)[0];
+    if (best) urls.push(best.url);
+  }
+  if (shown && !urls.includes(shown)) urls.push(shown);
+  if (!urls.length) return { error: "this picture or video has no address to save from" };
+  return { urls, name: "", video: media.tagName !== "IMG" };
+}
+
+/** Fetch an address as the page itself would (its login, blob: addresses) and hand back the bytes as base64. */
+export async function fetchInPage(url, max, ms) {
+  try {
+    const r = await fetch(url, { credentials: "include", signal: AbortSignal.timeout(ms) });
+    // counted while it comes in: an endless answer must not be read to the end first
+    const parts = [];
+    let size = 0;
+    for (const reader = r.body?.getReader(); reader; ) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.length;
+      if (size > max) {
+        reader.cancel().catch(() => {});
+        return { tooBig: true };
+      }
+      parts.push(value);
+    }
+    const b = new Blob(parts, { type: r.headers.get("content-type") || "" });
+    const data = await new Promise((res, rej) => {
+      const f = new FileReader();
+      f.onload = () => res(f.result.slice(f.result.indexOf(",") + 1));
+      f.onerror = () => rej(f.error);
+      f.readAsDataURL(b);
+    });
+    return { status: r.status || 200, type: r.headers.get("content-type") || b.type, disposition: r.headers.get("content-disposition") || "", from: r.url || url, size: b.size, data };
+  } catch (e) {
+    return { error: String(e?.message || e) };
+  }
+}
+
+/**
+ * Runs in the page's own world, only while a download button is being pressed. Pages often build the file themselves
+ * (createObjectURL), click a link that is not in the page, and drop the file right after: keep it, and don't let Chrome
+ * put a second copy in the user's Downloads. releaseBlobs puts everything back.
+ */
+export function holdBlobs(key) {
+  const kept = new Map(), clicked = [];
+  const make = URL.createObjectURL, proto = HTMLAnchorElement.prototype, click = proto.click, send = proto.dispatchEvent;
+  const open = window.open, forms = HTMLFormElement.prototype, submit = forms.submit, restore = [];
+  // put back exactly as found: the page's own version, or nothing where it was only inherited
+  for (const [o, name] of [[URL, "createObjectURL"], [proto, "click"], [proto, "dispatchEvent"], [window, "open"], [forms, "submit"]]) {
+    const was = Object.getOwnPropertyDescriptor(o, name);
+    restore.push(() => (was ? Object.defineProperty(o, name, was) : delete o[name]));
+  }
+  URL.createObjectURL = function createObjectURL(o) {
+    const u = make.call(URL, o);
+    if (o instanceof Blob) kept.set(u, o);
+    return u;
+  };
+  const take = (a) => {
+    if (!/^(blob|data):/i.test(a.href) || !a.hasAttribute("download")) return false;
+    // built before we were listening: have keepBlobs read it now, the page may drop it right after the click
+    if (!kept.has(a.href)) window.dispatchEvent(new CustomEvent(key, { detail: a.href }));
+    clicked.push({ url: a.href, name: a.download });
+    return true;
+  };
+  proto.click = function () {
+    if (this.isConnected || !take(this)) return click.call(this);
+  };
+  proto.dispatchEvent = function (e) {
+    return !this.isConnected && e?.type === "click" && take(this) ? true : send.call(this, e);
+  };
+  // What would open in a new tab goes to a hidden frame instead: there its one and only answer can be caught,
+  // where asking the new tab's address again loses a posted form and links that work once.
+  // Another site's address (unless posted) still gets its tab: a frame would not carry that site's login.
+  const leaves = (t) => !!t && !/^_(self|parent|top)$/i.test(t) && ![...document.getElementsByName(t)].some((e) => e.tagName === "IFRAME");
+  const ours = (u) => { try { const at = new URL(u, document.baseURI); return /^https?:$/.test(at.protocol) && at.origin === location.origin; } catch { return false; } };
+  const frame = () => {
+    if (document.getElementsByName(key).length) return key;
+    const f = document.createElement("iframe");
+    f.name = key;
+    f.style.display = "none";
+    document.documentElement.append(f);
+    restore.push(() => f.remove());
+    return key;
+  };
+  // A page may forbid frames (its CSP): nothing was sent then, so ask once more in this very tab, where a file leaves the page as it is.
+  let blocked;
+  const toFrame = (u) => {
+    const at = new URL(u, document.baseURI).href;
+    blocked = { url: at, retry: () => open.call(window, at, "_self") };
+    return open.call(window, at, frame());
+  };
+  const onBlocked = (e) => {
+    const same = (u) => u.split(/[?#]/)[0];
+    if (!blocked || e.effectiveDirective !== "frame-src" || (same(e.blockedURI) !== same(blocked.url) && e.blockedURI !== new URL(blocked.url).origin)) return;
+    const { retry } = blocked;
+    blocked = undefined;
+    retry();
+  };
+  window.open = function (u, name, ...more) {
+    return u && leaves(String(name || "_blank")) && ours(u) ? toFrame(u) : open.call(this ?? window, u, name, ...more);
+  };
+  const route = (form, by) => {
+    const on = by?.hasAttribute("formtarget") ? by : form, attr = on === form ? "target" : "formtarget", was = on.getAttribute(attr);
+    const post = /^post$/i.test(by?.getAttribute("formmethod") || form.getAttribute("method") || "");
+    const url = new URL(by?.getAttribute("formaction") || form.getAttribute("action") || location.href, document.baseURI).href;
+    if (!leaves(was) || !(post || ours(url))) return;
+    blocked = {
+      url,
+      retry: () => {
+        on.setAttribute(attr, "_self");
+        if (!by) return submit.call(form);
+        // the page's own handlers already had their turn
+        window.addEventListener("submit", (e) => e.stopImmediatePropagation(), { capture: true, once: true });
+        form.requestSubmit(by);
+      },
+    };
+    on.setAttribute(attr, frame());
+    restore.push(() => on.setAttribute(attr, was));
+  };
+  forms.submit = function () {
+    route(this);
+    return submit.call(this);
+  };
+  // after the page's own handlers, which may have filled in the address or taken over
+  const onSubmit = (e) => { if (!e.defaultPrevented && e.target instanceof HTMLFormElement) route(e.target, e.submitter); };
+  const onClick = (e) => {
+    const a = e.composedPath().find((n) => n.tagName === "A" && n.href);
+    if (!a || e.defaultPrevented) return;
+    if (take(a)) e.preventDefault();
+    else if (a.hasAttribute("download")) {
+      // still a placeholder: Chrome would save this very page
+      if (a.href.split("#")[0] === location.href.split("#")[0]) e.preventDefault();
+    } else if (leaves(a.target) && ours(a.href)) {
+      e.preventDefault();
+      toFrame(a.href);
+    }
+  };
+  window.addEventListener("submit", onSubmit);
+  window.addEventListener("click", onClick);
+  document.addEventListener("securitypolicyviolation", onBlocked);
+  Object.defineProperty(window, key, {
+    configurable: true,
+    value: {
+      clicked,
+      kept,
+      undo() {
+        window.removeEventListener("submit", onSubmit);
+        window.removeEventListener("click", onClick);
+        document.removeEventListener("securitypolicyviolation", onBlocked);
+        for (const back of restore) back();
+        delete window[key];
+      },
+    },
+  });
+}
+
+/** The extension's own side of holdBlobs: reads a file at once when told to, also where the page's CSP lets no page code fetch it. */
+export function keepBlobs(key) {
+  const kept = new Map();
+  const keep = (e) => kept.set(e.detail, fetch(e.detail).then((r) => r.blob()).catch(() => undefined));
+  window.addEventListener(key, keep);
+  window[key] = {
+    clicked: [],
+    kept,
+    undo() {
+      window.removeEventListener(key, keep);
+      delete window[key];
+    },
+  };
+}
+
+/** The file the page built, once its link was clicked: undefined while there is none. `url`: Chrome says this one started. */
+export async function heldBlob(key, url, max) {
+  const h = window[key];
+  const hit = url ? { url, name: "" } : h?.clicked[0];
+  if (!hit) return undefined;
+  const b = (await h?.kept.get(hit.url)) || (await fetch(hit.url).then((r) => r.blob(), () => undefined));
+  if (!b) return { error: "the page dropped the file before it could be read", ...hit };
+  if (b.size > max) return { tooBig: true };
+  const data = await new Promise((res) => {
+    const f = new FileReader();
+    f.onload = () => res(f.result.slice(f.result.indexOf(",") + 1));
+    f.readAsDataURL(b);
+  });
+  return { type: b.type, name: hit.name, from: hit.url.slice(0, 200), size: b.size, data };
+}
+
+export function releaseBlobs(key) {
+  window[key]?.undo();
 }
 
 /**
@@ -247,7 +496,9 @@ export function locate(ref) {
   const el = globalThis.__kikiRefs?.[Number(ref)]?.deref();
   if (!el || !el.isConnected) return { error: `no element ${ref}; take a new snapshot` };
   el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
-  const r = el.getBoundingClientRect();
+  // a link broken over two lines: the middle of the box around both can be another button, so aim at its larger piece
+  const pieces = [...el.getClientRects()];
+  const r = pieces.length > 1 ? pieces.sort((a, b) => b.width * b.height - a.width * a.height)[0] : el.getBoundingClientRect();
   const name = (el.getAttribute("aria-label") || el.innerText || el.value || el.getAttribute("placeholder") || el.getAttribute("title") || shadowText(el) || "")
     .replace(/\s+/g, " ").trim().slice(0, 80);
   return {
