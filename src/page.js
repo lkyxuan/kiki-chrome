@@ -197,14 +197,16 @@ export function downloadTarget(ref, x, y) {
   if (!media && !(control && !big(control))) media = [...el.querySelectorAll("img, video")].find(big) || under.find((e) => isMedia(e) && big(e)) || null;
   if (!media) return { press: true };
   const urls = [];
-  if (media.tagName === "IMG") {
-    // the largest version the page offers, then the one it shows
-    const sets = [media.srcset, ...(media.parentElement?.tagName === "PICTURE" ? [...media.parentElement.querySelectorAll("source")].map((s) => s.srcset) : [])];
-    const offers = sets.flatMap((s) => [...String(s || "").matchAll(/(\S*[^\s,])(?:\s+([\d.]+)([wx]))?\s*(?:,|$)/g)].map((m) => ({ url: m[1], size: Number(m[2] || 1) * (m[3] === "w" ? 1 : media.naturalWidth || 1) })));
-    const best = offers.sort((a, b) => b.size - a.size)[0];
-    if (best) urls.push(new URL(best.url, document.baseURI).href);
-  }
   const shown = media.currentSrc || media.src;
+  if (media.tagName === "IMG") {
+    // the largest version the page offers of the picture it shows, then the one it shows. A <picture> may hold other
+    // pictures too (a crop for phones): only the source in use counts
+    const sources = media.parentElement?.tagName === "PICTURE" ? [...media.parentElement.querySelectorAll("source")].filter((s) => !s.media || matchMedia(s.media).matches) : [];
+    const sets = [...sources, media].map((s) => [...String(s.srcset || "").matchAll(/(\S*[^\s,])(?:\s+([\d.]+)([wx]))?\s*(?:,|$)/g)].map((m) => ({ url: new URL(m[1], document.baseURI).href, size: Number(m[2] || 1) * (m[3] === "w" ? 1 : media.naturalWidth || 1) })));
+    const offers = sets.find((set) => set.some((o) => o.url === shown)) || sets.find((set) => set.length) || [];
+    const best = [...offers].sort((a, b) => b.size - a.size)[0];
+    if (best) urls.push(best.url);
+  }
   if (shown && !urls.includes(shown)) urls.push(shown);
   if (!urls.length) return { error: "this picture or video has no address to save from" };
   return { urls, name: "", video: media.tagName !== "IMG" };

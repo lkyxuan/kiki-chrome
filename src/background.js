@@ -1042,7 +1042,7 @@ async function fetchFile(goOn, tabId, url, until, shown = false) {
   const tab = await chrome.tabs.get(tabId);
   if (!/^https?:/i.test(url) || new URL(url).origin === new URL(tab.url).origin) {
     const f = await inPage(goOn, tabId, fetchInPage, url, DOWNLOAD_MAX, left());
-    if (f?.tooBig || (f?.data !== undefined && isFile(f.status, f.type || "application/octet-stream", f.disposition))) return f;
+    if (f?.tooBig || (f?.data !== undefined && (!/^https?:/i.test(url) || isFile(f.status, f.type || "application/octet-stream", f.disposition)))) return f;
     why ||= f?.error || "the page could not read it";
   }
   throw new Error(`could not download it: ${why}`);
