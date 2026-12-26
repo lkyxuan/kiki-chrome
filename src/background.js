@@ -2,7 +2,7 @@
 // only inside tabs this extension opened and the tabs those popped up.
 import { ACTIONS, CALL_BUDGET_MS, CHALLENGE_MS, CHALLENGE_NOTE, DEBUGGER_IDLE_MS, DEFAULT_SERVER, DOWNLOAD_BODY_MS, DOWNLOAD_MAX, DOWNLOAD_PAGE_MS, DOWNLOAD_START_MS, GROUP_TITLE, HEARTBEAT_MS, KEEP_RECENT_MS, MAX_TABS, SHOT_WAIT_MS, STOPPED, TOO_BIG, WORKING_MS, backoff, challengeStep, charKeyEvent, clickPoint, closeMeansStop, fail, fileName, headerOf, hello, isFile, keyEvent, mousePath, ok, newInstallId, openerPath, parseCall, typingPlan, validName } from "./protocol.js";
 import { barAway, drawBar } from "./bar.js";
-import { challengeBox, cursorCheck, deepQuery, downloadTarget, fetchInPage, findChallenge, findText, heldBlob, holdBlobs, locate, markRef, pointInfo, putFiles, releaseBlobs, snapshotPage, unmarkRef } from "./page.js";
+import { challengeBox, cursorCheck, deepQuery, downloadTarget, fetchInPage, findChallenge, findText, heldBlob, holdBlobs, keepBlobs, locate, markRef, pointInfo, putFiles, releaseBlobs, snapshotPage, unmarkRef } from "./page.js";
 
 const VERSION = chrome.runtime.getManifest().version;
 let ws = null;
@@ -1131,6 +1131,7 @@ async function pressAndCatch(goOn, p, until) {
   try {
     await cdp(goOn, tabId, "Page.enable");
     await cdp(goOn, tabId, "Fetch.enable", { patterns: [{ requestStage: "Response", resourceType: "Document" }] });
+    await inPage(goOn, tabId, keepBlobs, key);
     await inMain(holdBlobs, key);
     await act("click", p, goOn);
     for (const end = Date.now() + DOWNLOAD_START_MS; !got; await sleep(200)) {
@@ -1140,7 +1141,9 @@ async function pressAndCatch(goOn, p, until) {
         if (Date.now() > until) throw new Error(TOO_SLOW);
         continue;
       }
-      const held = await inMain(heldBlob, key, /^blob:/.test(started || "") ? started : null, DOWNLOAD_MAX).catch(() => undefined);
+      let held = await inMain(heldBlob, key, /^blob:/.test(started || "") ? started : null, DOWNLOAD_MAX).catch(() => undefined);
+      // not one the page made while we listened, or its CSP forbids reading it: ours to read
+      if (held?.error) held = { ...(await inPage(goOn, tabId, heldBlob, key, held.url, DOWNLOAD_MAX)), name: held.name };
       if (held?.error) throw new Error(held.error);
       if (held) return held;
       if (/^https?:/.test(popped?.url || "")) {
@@ -1163,7 +1166,7 @@ async function pressAndCatch(goOn, p, until) {
     chrome.webNavigation.onCreatedNavigationTarget.removeListener(onPopped);
     chrome.webNavigation.onBeforeNavigate.removeListener(onGoing);
     // a page that hangs must not hold up the next download for good
-    await Promise.race([Promise.allSettled([raw("Fetch.disable"), inMain(releaseBlobs, key)]), sleep(3_000)]);
+    await Promise.race([Promise.allSettled([raw("Fetch.disable"), inMain(releaseBlobs, key), chrome.scripting.executeScript({ target, func: releaseBlobs, args: [key] })]), sleep(3_000)]);
   }
 }
 

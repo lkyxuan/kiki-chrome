@@ -42,7 +42,7 @@ async function save(direct){const u=URL.createObjectURL(await (await fetch('/lar
     if (p === "/") return send("text/html; charset=utf-8", PAGE, { "set-cookie": "login=yes; SameSite=Lax" });
     // everything else needs the login, like ChatGPT's pictures (the other site only checks who asks)
     if (!/login=yes/.test(q.headers.cookie || "") && !q.headers.host.startsWith("localhost")) return send("text/html", "<title>Log in</title>");
-    if (p === "/strict") return send("text/html; charset=utf-8", `<form method=post action="/export" target=_blank onsubmit="n=(window.n||0)+1"><button name=kind value=zip>导出</button></form><form method=post action="/export" target=_blank id=f2><input type=hidden name=kind value=zip></form><button onclick="f2.submit()">代码导出</button><a href="/once?c" target=_blank>一次性链接</a><button onclick="window.open('/once?d')">一次性窗口</button>`, { "content-security-policy": "frame-src 'none'" });
+    if (p === "/strict") return send("text/html; charset=utf-8", `<form method=post action="/export" target=_blank onsubmit="n=(window.n||0)+1"><button name=kind value=zip>导出</button></form><form method=post action="/export" target=_blank id=f2><input type=hidden name=kind value=zip></form><button onclick="f2.submit()">代码导出</button><a href="/once?c" target=_blank>一次性链接</a><button onclick="window.open('/once?d')">一次性窗口</button><button onclick="const a=document.createElement('a');a.href=early;a.download='早.zip';a.click();URL.revokeObjectURL(early)">早就造好</button><a download="连着的.zip" id=l>连着的链接</a><script>const early=URL.createObjectURL(new Blob(['made here']));l.href=URL.createObjectURL(new Blob(['made here']))</script>`, { "content-security-policy": "frame-src 'none'; connect-src 'none'" });
     if (p === "/options") return send("text/html; charset=utf-8", "<title>Pick</title><button onclick=\"location.href='/file.zip'\">选 zip</button>");
     if (p === "/soon") return send("text/html", "<script>setTimeout(()=>location.href='/file.zip',1500)</script>");
     if (p === "/pic.png") return send("image/png", SMALL);
@@ -125,6 +125,8 @@ async function save(direct){const u=URL.createObjectURL(await (await fetch('/lar
   const there = (await call("snapshot", { tabId: strict })).result.elements;
   for (const [name, file] of [["导出", "export.zip"], ["代码导出", "export.zip"], ["一次性链接", "once.zip"], ["一次性窗口", "once.zip"]])
     await same(`a page that forbids frames: ${name}`, { tabId: strict, ref: there.find((e) => e.name === name).ref }, ZIP, file, "http://127.0.0.1:8731/strict");
+  await same("a page that forbids fetching: a file built before the press", { tabId: strict, ref: there.find((e) => e.name === "早就造好").ref }, Buffer.from("made here"), "早.zip", "http://127.0.0.1:8731/strict");
+  await same("a page that forbids fetching: a link to a file it built", { tabId: strict, ref: there.find((e) => e.name === "连着的链接").ref }, Buffer.from("made here"), "连着的.zip", "http://127.0.0.1:8731/strict");
   const heard = (await call("eval", { tabId: strict, expression: "n===1 && [...document.forms].every(f=>f.target==='_blank')" })).result.value;
   check("its own handlers ran once and its forms are as they were", heard === true, heard);
   await call("close", { tabId: strict });

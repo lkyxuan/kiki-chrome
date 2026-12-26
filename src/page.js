@@ -256,8 +256,8 @@ export function holdBlobs(key) {
   };
   const take = (a) => {
     if (!/^(blob|data):/i.test(a.href) || !a.hasAttribute("download")) return false;
-    // built before we were listening: read it now, the page may drop it right after the click
-    if (!kept.has(a.href)) kept.set(a.href, fetch(a.href).then((r) => r.blob()).catch(() => undefined));
+    // built before we were listening: have keepBlobs read it now, the page may drop it right after the click
+    if (!kept.has(a.href)) window.dispatchEvent(new CustomEvent(key, { detail: a.href }));
     clicked.push({ url: a.href, name: a.download });
     return true;
   };
@@ -358,13 +358,28 @@ export function holdBlobs(key) {
   });
 }
 
+/** The extension's own side of holdBlobs: reads a file at once when told to, also where the page's CSP lets no page code fetch it. */
+export function keepBlobs(key) {
+  const kept = new Map();
+  const keep = (e) => kept.set(e.detail, fetch(e.detail).then((r) => r.blob()).catch(() => undefined));
+  window.addEventListener(key, keep);
+  window[key] = {
+    clicked: [],
+    kept,
+    undo() {
+      window.removeEventListener(key, keep);
+      delete window[key];
+    },
+  };
+}
+
 /** The file the page built, once its link was clicked: undefined while there is none. `url`: Chrome says this one started. */
 export async function heldBlob(key, url, max) {
   const h = window[key];
   const hit = url ? { url, name: "" } : h?.clicked[0];
   if (!hit) return undefined;
   const b = (await h?.kept.get(hit.url)) || (await fetch(hit.url).then((r) => r.blob(), () => undefined));
-  if (!b) return { error: "the page dropped the file before it could be read" };
+  if (!b) return { error: "the page dropped the file before it could be read", ...hit };
   if (b.size > max) return { tooBig: true };
   const data = await new Promise((res) => {
     const f = new FileReader();
