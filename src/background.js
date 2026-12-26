@@ -1,6 +1,6 @@
 // Service worker: keeps one WebSocket to Kiki on this Mac and runs the actions Kiki sends,
 // only inside tabs this extension opened and the tabs those popped up.
-import { ACTIONS, CALL_BUDGET_MS, CHALLENGE_MS, CHALLENGE_NOTE, DEBUGGER_IDLE_MS, DEFAULT_SERVER, DOWNLOAD_MAX, DOWNLOAD_START_MS, GROUP_TITLE, HEARTBEAT_MS, KEEP_RECENT_MS, MAX_TABS, SHOT_WAIT_MS, STOPPED, TOO_BIG, WORKING_MS, backoff, challengeStep, charKeyEvent, clickPoint, closeMeansStop, fail, fileName, headerOf, hello, isFile, keyEvent, mousePath, ok, newInstallId, openerPath, parseCall, typingPlan, validName } from "./protocol.js";
+import { ACTIONS, CALL_BUDGET_MS, CHALLENGE_MS, CHALLENGE_NOTE, DEBUGGER_IDLE_MS, DEFAULT_SERVER, DOWNLOAD_BODY_MS, DOWNLOAD_MAX, DOWNLOAD_START_MS, GROUP_TITLE, HEARTBEAT_MS, KEEP_RECENT_MS, MAX_TABS, SHOT_WAIT_MS, STOPPED, TOO_BIG, WORKING_MS, backoff, challengeStep, charKeyEvent, clickPoint, closeMeansStop, fail, fileName, headerOf, hello, isFile, keyEvent, mousePath, ok, newInstallId, openerPath, parseCall, typingPlan, validName } from "./protocol.js";
 import { barAway, drawBar } from "./bar.js";
 import { challengeBox, cursorCheck, deepQuery, downloadTarget, fetchInPage, findChallenge, findText, heldBlob, holdBlobs, locate, markRef, pointInfo, putFiles, releaseBlobs, snapshotPage, unmarkRef } from "./page.js";
 
@@ -1041,8 +1041,16 @@ async function fetchFile(goOn, tabId, url, shown = false) {
   throw new Error(`could not download it: ${why}`);
 }
 
+// One at a time per tab, cleaning up included: two would take each other's file and leave the page's functions wrapped.
+const pressing = new Map(); // tabId -> queue
+chrome.tabs.onRemoved.addListener((tabId) => pressing.delete(tabId));
+function pressForFile(goOn, p) {
+  if (!pressing.has(p.tabId)) pressing.set(p.tabId, queue());
+  return pressing.get(p.tabId)(() => pressAndCatch(goOn, p));
+}
+
 /** Press a download button like a person would and catch the file the page hands over, before Chrome saves it anywhere. */
-async function pressForFile(goOn, p) {
+async function pressAndCatch(goOn, p) {
   const { tabId } = p;
   const key = `k${crypto.randomUUID().slice(0, 8)}`;
   const target = { tabId };
@@ -1099,7 +1107,10 @@ async function pressForFile(goOn, p) {
     for (const end = Date.now() + DOWNLOAD_START_MS; !got; await sleep(200)) {
       await ready(goOn, tabId);
       if (failed) throw failed;
-      if (taking) continue; // it is coming in; Kiki's own time limit applies
+      if (taking) {
+        if (Date.now() > end + DOWNLOAD_BODY_MS) throw new Error("the file is coming in too slowly, gave up");
+        continue;
+      }
       const held = await inMain(heldBlob, key, /^blob:/.test(started || "") ? started : null, DOWNLOAD_MAX).catch(() => undefined);
       if (held?.error) throw new Error(held.error);
       if (held) return held;
@@ -1117,8 +1128,8 @@ async function pressForFile(goOn, p) {
     chrome.debugger.onEvent.removeListener(onEvent);
     chrome.webNavigation.onCreatedNavigationTarget.removeListener(onPopped);
     chrome.webNavigation.onBeforeNavigate.removeListener(onGoing);
-    raw("Fetch.disable").catch(() => {});
-    inMain(releaseBlobs, key).catch(() => {});
+    // a page that hangs must not hold up the next download for good
+    await Promise.race([Promise.allSettled([raw("Fetch.disable"), inMain(releaseBlobs, key)]), sleep(3_000)]);
   }
 }
 

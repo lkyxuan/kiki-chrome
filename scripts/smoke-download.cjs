@@ -83,6 +83,8 @@ async function save(direct){const u=URL.createObjectURL(await (await fetch('/lar
   await same("a button that downloads in a new tab", { ref: btn("新窗口下载") }, ZIP, "文件.zip");
   await same("a button that opens a blank tab first", { ref: btn("先开空窗口") }, ZIP, "文件.zip");
   await same("the only version in srcset, larger than the one shown", { ref: pic("只写了大图") }, LARGE, "large.png");
+  const two = await Promise.all([call("download", { tabId, ref: btn("造好就扔") }), call("download", { tabId, ref: btn("附件下载") })]);
+  check("two at once on one tab: each gets its own file", two.every((r) => r.ok) && Buffer.from(two[0].result.data, "base64").equals(LARGE) && Buffer.from(two[1].result.data, "base64").equals(ZIP), two.map(brief));
   await call("eval", { tabId, expression: "document.getElementById('over').scrollIntoView({block:'center'})" });
   const at = JSON.parse((await call("eval", { tabId, expression: "(()=>{const r=document.getElementById('over').getBoundingClientRect();return JSON.stringify({x:r.x,y:r.y})})()" })).result.value);
   await same("a spot on a covered picture", { x: at.x + 60, y: at.y + 80 }, SMALL, "pic.png");

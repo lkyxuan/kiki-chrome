@@ -64,6 +64,7 @@ export function closeMeansStop({ byKiki, running, lastUsed, path }, now = Date.n
 
 export const DOWNLOAD_MAX = 40 * 1048576; // one file, in bytes: it goes to Kiki as base64 in one message
 export const DOWNLOAD_START_MS = 30_000; // after pressing a download button, wait this long for the page to hand over a file
+export const DOWNLOAD_BODY_MS = 75_000; // and this much longer for all of it to come in; Kiki gives the call 120 s
 export const TOO_BIG = `the file is larger than ${DOWNLOAD_MAX / 1048576} MB, too big to save this way`;
 
 /** Header value by name, from the debugger's [{ name, value }] list. */
