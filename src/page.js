@@ -479,7 +479,9 @@ export function locate(ref) {
   const el = globalThis.__kikiRefs?.[Number(ref)]?.deref();
   if (!el || !el.isConnected) return { error: `no element ${ref}; take a new snapshot` };
   el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
-  const r = el.getBoundingClientRect();
+  // a link broken over two lines: the middle of the box around both can be another button, so aim at its larger piece
+  const pieces = [...el.getClientRects()];
+  const r = pieces.length > 1 ? pieces.sort((a, b) => b.width * b.height - a.width * a.height)[0] : el.getBoundingClientRect();
   const name = (el.getAttribute("aria-label") || el.innerText || el.value || el.getAttribute("placeholder") || el.getAttribute("title") || shadowText(el) || "")
     .replace(/\s+/g, " ").trim().slice(0, 80);
   return {

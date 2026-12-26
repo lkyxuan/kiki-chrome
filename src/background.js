@@ -1,6 +1,6 @@
 // Service worker: keeps one WebSocket to Kiki on this Mac and runs the actions Kiki sends,
 // only inside tabs this extension opened and the tabs those popped up.
-import { ACTIONS, CALL_BUDGET_MS, CHALLENGE_MS, CHALLENGE_NOTE, DEBUGGER_IDLE_MS, DEFAULT_SERVER, DOWNLOAD_BODY_MS, DOWNLOAD_MAX, DOWNLOAD_START_MS, GROUP_TITLE, HEARTBEAT_MS, KEEP_RECENT_MS, MAX_TABS, SHOT_WAIT_MS, STOPPED, TOO_BIG, WORKING_MS, backoff, challengeStep, charKeyEvent, clickPoint, closeMeansStop, fail, fileName, headerOf, hello, isFile, keyEvent, mousePath, ok, newInstallId, openerPath, parseCall, typingPlan, validName } from "./protocol.js";
+import { ACTIONS, CALL_BUDGET_MS, CHALLENGE_MS, CHALLENGE_NOTE, DEBUGGER_IDLE_MS, DEFAULT_SERVER, DOWNLOAD_BODY_MS, DOWNLOAD_MAX, DOWNLOAD_PAGE_MS, DOWNLOAD_START_MS, GROUP_TITLE, HEARTBEAT_MS, KEEP_RECENT_MS, MAX_TABS, SHOT_WAIT_MS, STOPPED, TOO_BIG, WORKING_MS, backoff, challengeStep, charKeyEvent, clickPoint, closeMeansStop, fail, fileName, headerOf, hello, isFile, keyEvent, mousePath, ok, newInstallId, openerPath, parseCall, typingPlan, validName } from "./protocol.js";
 import { barAway, drawBar } from "./bar.js";
 import { challengeBox, cursorCheck, deepQuery, downloadTarget, fetchInPage, findChallenge, findText, heldBlob, holdBlobs, locate, markRef, pointInfo, putFiles, releaseBlobs, snapshotPage, unmarkRef } from "./page.js";
 
@@ -1056,6 +1056,22 @@ function pressForFile(goOn, p, until) {
   return pressing.get(p.tabId)(() => pressAndCatch(goOn, p, until));
 }
 
+/** Give a page that was kept in the hidden frame the tab it was meant to have, next to the one it came from. */
+async function showPage(goOn, from, url) {
+  goOn();
+  const { windowId } = await chrome.tabs.get(from);
+  const tab = await chrome.tabs.create({ windowId, url: "about:blank", active: false });
+  await spawnQueue(async () => {
+    const all = await spawned();
+    all[tab.id] = openerPath(from, all);
+    await saveSpawned(all);
+  });
+  await touch(tab.id);
+  await chrome.tabs.update(tab.id, { url, active: true });
+  await waitLoaded(tab.id);
+  return tab.id;
+}
+
 /** Press a download button like a person would and catch the file the page hands over, before Chrome saves it anywhere. */
 async function pressAndCatch(goOn, p, until) {
   const { tabId } = p;
@@ -1063,11 +1079,17 @@ async function pressAndCatch(goOn, p, until) {
   const target = { tabId };
   const raw = (method, params) => chrome.debugger.sendCommand(target, method, params); // also to clean up after a stop
   const inMain = (func, ...args) => chrome.scripting.executeScript({ target, world: "MAIN", func, args }).then(([r]) => r?.result);
-  let got, failed, taking = false, started, popped;
+  let got, failed, taking = false, started, popped, page;
   const catchFile = async (e) => {
     const go = () => raw("Fetch.continueRequest", { requestId: e.requestId }).catch(() => {});
     const type = headerOf(e.responseHeaders, "content-type"), disposition = headerOf(e.responseHeaders, "content-disposition");
-    if (taking || e.responseErrorReason || !isFile(e.responseStatusCode, type, disposition)) return go();
+    if (taking || e.responseErrorReason || !isFile(e.responseStatusCode, type, disposition)) {
+      // a page where the new tab would have been (holdBlobs' frame): options to pick, something to confirm
+      const { frameTree } = await raw("Page.getFrameTree").catch(() => ({}));
+      const framed = (t) => t?.childFrames?.some((c) => (c.frame.id === e.frameId && c.frame.name === key) || framed(c));
+      if (!taking && !e.responseErrorReason && !(e.responseStatusCode >= 300 && e.responseStatusCode < 400) && framed(frameTree)) page = { url: e.request.url, get: e.request.method === "GET", at: Date.now() };
+      return go();
+    }
     taking = true;
     try {
       if (Number(headerOf(e.responseHeaders, "content-length")) > DOWNLOAD_MAX) return (got = { tooBig: true });
@@ -1128,6 +1150,11 @@ async function pressAndCatch(goOn, p, until) {
         return f;
       }
       if (started && /^https?:/.test(started)) return await fetchFile(goOn, tabId, started, until);
+      if (page && Date.now() > page.at + DOWNLOAD_PAGE_MS) {
+        if (!page.get) throw new Error("pressed it, but the site answered the form with a web page, not a file");
+        const next = await showPage(goOn, tabId, page.url);
+        throw new Error(`pressed it, and it opened another page first (tab ${next}): go on there`);
+      }
       if (Date.now() > end) throw new Error("pressed it, but the page handed over no file; look at the page: it may have opened a menu or another page first");
     }
     return got;

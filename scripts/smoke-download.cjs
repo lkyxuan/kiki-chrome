@@ -21,6 +21,8 @@ const PAGE = `<!doctype html><title>Files</title><style>img,video{width:200px;he
 <button onclick="window.open('/file.zip')">新窗口下载</button><button onclick="const w=window.open('');setTimeout(()=>w.location.href='/file.zip',800)">先开空窗口</button><img alt="只写了大图" src="/pic.png?6" srcset="/large.png 2x"><button onclick="const i=document.createElement('iframe');i.src='/file.zip';document.body.append(i)">框里下载</button>
 <button onclick="const a=document.createElement('a');a.href='/large.png';a.download='大图.png';setTimeout(()=>a.click(),1500)">等一会儿才给</button>
 <button onclick="this.dataset.n=1">什么都不给</button><button onclick="location.href='/huge'">太大的</button><a href="/doc.pdf">看文档</a>
+<div style="width:200px;position:relative">占住半行多的字<a href="/doc.pdf" id=wrap>断成两行的文档</a><button style="position:absolute;left:0;top:0;width:200px;height:100%;opacity:.1;z-index:-1" onclick="location.href='/file.zip'">底下的</button></div>
+<button onclick="window.open('/options')">先选格式</button><button onclick="window.open('/soon')">稍后开始</button>
 <a href="data:text/csv;base64," download="空.csv">空文件</a>
 <a href="#" download="成品.png" onclick="this.href=made">点了才填</a><a href="#" download="成品.png" onclick="later(this)">点了过会儿填</a>
 <form method=post action="/export" target=_blank><input type=hidden name=q value=1><button name=kind value=zip>导出</button></form>
@@ -41,6 +43,8 @@ async function save(direct){const u=URL.createObjectURL(await (await fetch('/lar
     // everything else needs the login, like ChatGPT's pictures (the other site only checks who asks)
     if (!/login=yes/.test(q.headers.cookie || "") && !q.headers.host.startsWith("localhost")) return send("text/html", "<title>Log in</title>");
     if (p === "/strict") return send("text/html; charset=utf-8", `<form method=post action="/export" target=_blank onsubmit="n=(window.n||0)+1"><button name=kind value=zip>导出</button></form><form method=post action="/export" target=_blank id=f2><input type=hidden name=kind value=zip></form><button onclick="f2.submit()">代码导出</button><a href="/once?c" target=_blank>一次性链接</a><button onclick="window.open('/once?d')">一次性窗口</button>`, { "content-security-policy": "frame-src 'none'" });
+    if (p === "/options") return send("text/html; charset=utf-8", "<title>Pick</title><button onclick=\"location.href='/file.zip'\">选 zip</button>");
+    if (p === "/soon") return send("text/html", "<script>setTimeout(()=>location.href='/file.zip',1500)</script>");
     if (p === "/pic.png") return send("image/png", SMALL);
     if (p === "/large.png") return send("image/png", LARGE);
     if (p === "/v.mp4") return send("video/mp4", VIDEO);
@@ -109,6 +113,14 @@ async function save(direct){const u=URL.createObjectURL(await (await fetch('/lar
   await same("a window opened on an address that works once", { ref: btn("一次性窗口") }, ZIP, "once.zip");
   await same("a file built before the press and dropped right after", { ref: btn("早就造好") }, LARGE, "早.png");
   await same("an empty file", { ref: btn("空文件") }, Buffer.alloc(0), "空.csv");
+  await same("a page that starts the download by itself", { ref: btn("稍后开始") }, ZIP, "文件.zip");
+  const pick = await call("download", { tabId, ref: btn("先选格式") });
+  const popped = (await call("tabs")).result.tabs.find((t) => t.url === "http://127.0.0.1:8731/options");
+  check("a page to pick from first gets its tab", !pick.ok && popped?.openerTabId === tabId && pick.error.includes(`tab ${popped.tabId}`), [brief(pick), popped]);
+  const zip = (await call("snapshot", { tabId: popped.tabId })).result.elements.find((e) => e.name === "选 zip").ref;
+  await same("and the file comes from there", { tabId: popped.tabId, ref: zip }, ZIP, "文件.zip", "http://127.0.0.1:8731/options");
+  await call("close", { tabId: popped.tabId });
+  await same("a link broken over two lines", { ref: btn("断成两行的文档") }, Buffer.from("%PDF-1.4 test"));
   const strict = (await call("open", { url: "http://127.0.0.1:8731/strict" })).result.tabId;
   const there = (await call("snapshot", { tabId: strict })).result.elements;
   for (const [name, file] of [["导出", "export.zip"], ["代码导出", "export.zip"], ["一次性链接", "once.zip"], ["一次性窗口", "once.zip"]])
