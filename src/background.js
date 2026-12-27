@@ -1,6 +1,6 @@
 // Service worker: keeps one WebSocket to Kiki on this Mac and runs the actions Kiki sends,
 // only inside tabs this extension opened and the tabs those popped up.
-import { ACTIONS, CALL_BUDGET_MS, CHALLENGE_MS, CHALLENGE_NOTE, DEBUGGER_IDLE_MS, DEFAULT_SERVER, DOWNLOAD_BODY_MS, DOWNLOAD_MAX, DOWNLOAD_PAGE_MS, DOWNLOAD_START_MS, DRIFT_FOR_MS, GROUP_TITLE, HEARTBEAT_MS, KEEP_RECENT_MS, MAX_TABS, SHOT_WAIT_MS, STOPPED, TOO_BIG, WORKING_MS, backoff, challengeStep, charKeyEvent, clickPoint, closeMeansStop, driftWait, fail, fileName, headerOf, hello, isFile, keyEvent, mousePath, ok, newInstallId, openerPath, parseCall, typingPlan, validName } from "./protocol.js";
+import { ACTIONS, CALL_BUDGET_MS, CHALLENGE_MS, CHALLENGE_NOTE, DEBUGGER_IDLE_MS, DEFAULT_SERVER, DOWNLOAD_BODY_MS, DOWNLOAD_MAX, DOWNLOAD_PAGE_MS, DOWNLOAD_START_MS, DRIFT_FOR_MS, FIRST_MOVE_AFTER_MS, FIRST_MOVE_MS, GROUP_TITLE, HEARTBEAT_MS, KEEP_RECENT_MS, MAX_TABS, SHOT_WAIT_MS, STOPPED, TOO_BIG, WORKING_MS, backoff, challengeStep, charKeyEvent, clickPoint, closeMeansStop, driftWait, fail, fileName, headerOf, hello, isFile, keyEvent, mousePath, ok, newInstallId, openerPath, parseCall, typingPlan, validName } from "./protocol.js";
 import { barAway, drawBar } from "./bar.js";
 import { challengeBox, cursorCheck, deepQuery, downloadTarget, driftSpot, fetchInPage, findChallenge, findText, heldBlob, holdBlobs, keepBlobs, locate, markRef, pointInfo, putFiles, releaseBlobs, snapshotPage, unmarkRef } from "./page.js";
 
@@ -472,11 +472,54 @@ async function moveMouse(goOn, tabId, to, view, path) {
   }
 }
 
-// While Kiki rests between two actions the mouse moves a little every 5-10 s (never a press, a scroll or a key): some
-// sites only go on loading data while the mouse is on the page. Only in tabs Kiki used in the last DRIFT_FOR_MS, not
-// in a window the user is in, and any action or a stop ends it on the spot.
+// The mouse moves a little (never a press, a scroll or a key) as soon as a page is open, before anything else is done
+// there, and every 5-10 s while Kiki rests between two actions: some sites only load, or go on loading, while the mouse
+// moves on the page. Not in a window the user is in; a stop ends it on the spot.
+const gliding = new Map(); // tabId -> { windowId, off }, while such a move is under way
+
+async function glide(goOn, tabId) {
+  const move = { windowId: (await chrome.tabs.get(tabId)).windowId, off: false };
+  const go = () => {
+    goOn();
+    if (move.off) throw new Error("the user came in");
+  };
+  gliding.set(tabId, move);
+  try {
+    // the user is in this window (logging in there, say): their mouse, not ours. Also when they come in from now on
+    if ((await chrome.windows.get(move.windowId)).focused) return;
+    const spot = await inPage(go, tabId, driftSpot, mouseAt.get(tabId) || null);
+    if (!spot) return;
+    const paths = spot.to.map((to) => mousePath(spot.from, to));
+    const clear = await inPage(go, tabId, driftSpot, spot.from, paths);
+    const path = paths[clear?.path];
+    if (!path) return;
+    go();
+    mouseAt.set(tabId, spot.from);
+    await pastBar(tabId, path.at(-1), () => moveMouse(go, tabId, path.at(-1), undefined, path));
+  } finally {
+    if (gliding.get(tabId) === move) gliding.delete(tabId);
+  }
+}
+
+chrome.windows.onFocusChanged.addListener((windowId) => {
+  for (const move of gliding.values()) if (move.windowId === windowId) move.off = true;
+});
+
+/** The move on a page that just opened. A page that won't take it (a PDF, an error page, one that hangs) is no reason to fail or wait. */
+async function firstMove(goOn, tabId) {
+  let late = false;
+  const go = () => {
+    goOn();
+    if (late) throw new Error("took too long");
+  };
+  const moved = glide(go, tabId).then(() => sleep(FIRST_MOVE_AFTER_MS)).catch(() => {});
+  await Promise.race([moved, sleep(FIRST_MOVE_MS)]);
+  late = true;
+  goOn();
+}
+
+// Only in tabs Kiki used in the last DRIFT_FOR_MS, and any action ends it at once.
 const drifting = new Map(); // tabId -> timer of the next move
-const driftingIn = new Map(); // tabId -> its window, while the mouse is being moved
 function rest(tabId) {
   clearTimeout(drifting.get(tabId));
   drifting.set(tabId, setTimeout(() => drift(tabId).catch(() => {}), driftWait()));
@@ -491,33 +534,15 @@ async function drift(tabId) {
   let here = false;
   try {
     goOn();
-    const tab = await ownTab(tabId);
+    await ownTab(tabId);
     here = true;
-    // the user is in this window (logging in there, say): their mouse, not ours. Also when they come in from now on
-    // (onFocusChanged below)
-    driftingIn.set(tabId, tab.windowId);
-    if ((await chrome.windows.get(tab.windowId)).focused) return;
-    const spot = await inPage(goOn, tabId, driftSpot, mouseAt.get(tabId) || null);
-    if (!spot) return;
-    const paths = spot.to.map((to) => mousePath(spot.from, to));
-    const clear = await inPage(goOn, tabId, driftSpot, spot.from, paths);
-    const path = paths[clear?.path];
-    if (!path) return;
-    goOn();
-    mouseAt.set(tabId, spot.from);
-    await pastBar(tabId, path.at(-1), () => moveMouse(goOn, tabId, path.at(-1), undefined, path));
+    await glide(goOn, tabId);
   } finally {
-    driftingIn.delete(tabId);
     // stopped: goes on after the next action, not by itself
     if (here && !over()) rest(tabId);
     else if (drifting.get(tabId) === mine) drifting.delete(tabId);
   }
 }
-
-// a new timer makes the move under way see that it is over
-chrome.windows.onFocusChanged.addListener((windowId) => {
-  for (const [tabId, id] of driftingIn) if (id === windowId) rest(tabId);
-});
 
 /** Move to a slightly random spot inside the element, pause, press, hold briefly, release. */
 async function mouseClick(goOn, tabId, box) {
@@ -868,6 +893,7 @@ async function act(action, p, goOn) {
         await chrome.tabs.update(tab.id, { url: p.url });
         await sleep(300);
         await waitLoaded(tab.id);
+        await firstMove(goOn, tab.id);
         const check = await passChallenge(goOn, tab.id, started);
         const t = await chrome.tabs.get(tab.id);
         return { tabId: t.id, url: t.url, title: t.title, ...check };
@@ -884,6 +910,7 @@ async function act(action, p, goOn) {
       await chrome.tabs.update(p.tabId, { url: p.url });
       await sleep(300);
       await waitLoaded(p.tabId);
+      await firstMove(goOn, p.tabId);
       const check = await passChallenge(goOn, p.tabId, started);
       const t = await chrome.tabs.get(p.tabId);
       return { url: t.url, title: t.title, ...check };
