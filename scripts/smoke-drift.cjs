@@ -15,6 +15,7 @@ const PAGE = `<!doctype html><title>Prices</title><style>body{height:3000px;marg
 window.seen={moves:0,other:[],trusted:true,data:0};let on=false,at=0;
 document.documentElement.addEventListener("mouseenter",()=>on=true);
 document.documentElement.addEventListener("mouseleave",()=>on=false);
+addEventListener("mousemove",()=>{setTimeout(()=>{const b=document.createElement("button");b.textContent="鼠标动过才有";document.body.append(b)},100)},{once:true});
 addEventListener("mousemove",e=>{seen.moves++;seen.trusted&&=e.isTrusted;on=true;at=Date.now();seen.last=[e.clientX,e.clientY]},true);
 for(const t of ["mousedown","mouseup","click","contextmenu","wheel","scroll","keydown","keyup"])addEventListener(t,()=>seen.other.push(t),true);
 setInterval(async()=>{if(on&&Date.now()-at<12000&&document.visibilityState==="visible"&&document.hasFocus()){await fetch("/data");n.textContent=++seen.data}},200);
@@ -51,6 +52,11 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
   // only opened and read; the second page lies over the first one in the Kiki window
   const a = (await call("open", { url: `http://${at}/?a` })).result.tabId;
+  const lazy = (await call("snapshot", { tabId: a })).result.elements.some((e) => e.name === "鼠标动过才有");
+  check("moved as soon as the page is open, so what waits for the mouse is there at the first look", lazy && !(await see("?a")).other.length, await see("?a"));
+  await call("navigate", { tabId: a, url: `http://${at}/?a` });
+  const lazy2 = (await call("snapshot", { tabId: a })).result.elements.some((e) => e.name === "鼠标动过才有");
+  check("the same after going to another address", lazy2 && !(await see("?a")).other.length);
   const b = (await call("open", { url: `http://${at}/?b` })).result.tabId;
   await call("snapshot", { tabId: a });
   await until(async () => (await see("?a")).data > 0 && (await see("?b")).data > 0);
@@ -106,15 +112,15 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   check("stopped: the mouse rests too", (await see("?b")).moves === s1.moves);
   await call("admin.stop", { stopped: false });
 
-  // five minutes after Kiki's last action it leaves the page alone (the worker's clock is moved on)
+  // a minute after Kiki's last action it leaves the page alone (the worker's clock is moved on)
   await call("snapshot", { tabId: b });
   const c1 = await see("?b");
   await until(async () => (await see("?b")).moves > c1.moves);
   await sleep(1_000);
-  await sw.evaluate(() => { const now = Date.now; Date.now = () => now() + 5 * 60_000; });
+  await sw.evaluate(() => { const now = Date.now; Date.now = () => now() + 60_000; });
   const c2 = await see("?b");
   await sleep(11_000);
-  check("left alone 5 minutes after the last action", c2.moves > c1.moves && (await see("?b")).moves === c2.moves);
+  check("left alone a minute after the last action", c2.moves > c1.moves && (await see("?b")).moves === c2.moves);
 
   await ctx.close(); wss.close(); web.close(); process.exit(process.exitCode || 0);
 })().catch((e) => { console.error("FAIL", e); process.exit(1); });
